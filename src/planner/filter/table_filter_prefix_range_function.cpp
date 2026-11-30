@@ -8,6 +8,7 @@
 
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/filter/table_filter_function_helpers.hpp"
+#include "duckdb/planner/filter/floe_prefix_range_export.hpp"
 
 #include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -267,6 +268,20 @@ public:
 		return span;
 	}
 
+	//! Floe: the bounds and the merged bitmap as FloePrefixRangeExport declares them; false when not initialized
+	bool FloeTryExport(const Value &min, const Value &max, FloePrefixRangeExport &out) const {
+		if (!initialized) {
+			return false;
+		}
+		out.min = min;
+		out.max = max;
+		out.words = bitmap;
+		out.word_count = word_count;
+		out.span = UnsafeNumericCast<uint64_t>(span);
+		out.shift = shift;
+		return true;
+	}
+
 private:
 	static constexpr idx_t WORD_SHIFT = 6;
 	static constexpr idx_t WORD_MASK = 63;
@@ -330,6 +345,8 @@ public:
 		const auto min = NumericConverter<T>::Convert(min_val.GetValueUnsafe<T>());
 		const auto max = NumericConverter<T>::Convert(max_val.GetValueUnsafe<T>());
 		bitmap.Initialize(context, min, max - min, max_bits);
+		floe_min = std::move(min_val);
+		floe_max = std::move(max_val);
 	}
 
 	unique_ptr<BuildState> InitializeBuildState(ClientContext &context) const override {
@@ -391,6 +408,10 @@ public:
 		return bitmap.IsInitialized();
 	}
 
+	bool FloeTryExport(FloePrefixRangeExport &out) const override {
+		return bitmap.FloeTryExport(floe_min, floe_max, out);
+	}
+
 private:
 	PrefixRangeBitmap<Comparable> bitmap;
 };
@@ -405,6 +426,8 @@ public:
 		const auto max = StringPrefixConverter::Convert(max_val.GetValueUnsafe<string_t>());
 		D_ASSERT(min <= max);
 		bitmap.Initialize(context, min, max - min, max_bits);
+		floe_min = std::move(min_val);
+		floe_max = std::move(max_val);
 	}
 
 	unique_ptr<BuildState> InitializeBuildState(ClientContext &context) const override {
@@ -464,6 +487,10 @@ public:
 
 	bool IsInitialized() const override {
 		return bitmap.IsInitialized();
+	}
+
+	bool FloeTryExport(FloePrefixRangeExport &out) const override {
+		return bitmap.FloeTryExport(floe_min, floe_max, out);
 	}
 
 private:
