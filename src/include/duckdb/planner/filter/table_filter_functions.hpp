@@ -16,7 +16,6 @@
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/function/scalar/tablefilter_functions.hpp"
 #include "duckdb/function/scalar_function.hpp"
-#include "duckdb/planner/filter/floe_prefix_range_export.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
 
 namespace duckdb {
@@ -25,6 +24,7 @@ class BaseStatistics;
 class Expression;
 class PrefixRangeFilter;
 struct DynamicFilterData;
+struct FloePrefixRangeExport;
 
 struct SelectivityOptionalFilterState final : public TableFilterState {
 	enum class FilterStatus { ACTIVE, PAUSED_DUE_TO_HIGH_SELECTIVITY };
@@ -203,8 +203,9 @@ public:
 	static bool TryComputeSpan(const Value &lower_bound, const Value &upper_bound, uhugeint_t &result);
 
 protected:
-	//! Floe: the bounds FloeTryExport reports, which Initialize sets
-	FloePrefixRangeBounds floe_bounds;
+	//! Floe: the build keys' bounds FloeTryExport reports, which Initialize sets
+	Value floe_min;
+	Value floe_max;
 };
 
 //! FunctionData for prefix range internal function
