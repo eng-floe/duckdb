@@ -110,10 +110,11 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 		barrier_filters.clear();
 	};
 
-	if (get.function.pushdown_complex_filter || get.function.filter_pushdown) {
-		// this scan supports some form of filter push-down
-		// check if there are any parameters
-		// if there are, invalidate them to force a re-bind on execution
+	// Floe (generic plans for $n): only complex filter push-down plans by a parameter's value, at optimize time, so
+	// only there is a parameter invalidated, forcing a re-bind with its value. Plain filter push-down gives the scan a
+	// filter that keeps the parameter and reads its value when the scan runs: the plan holds for any value.
+	if (get.function.pushdown_complex_filter) {
+		// invalidate any parameter in the filters to force a re-bind on execution
 		for (auto &filter : filters) {
 			if (filter->filter->HasParameter()) {
 				// there is a parameter in the filters! invalidate it
