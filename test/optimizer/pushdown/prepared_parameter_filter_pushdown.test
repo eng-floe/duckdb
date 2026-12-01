@@ -1,0 +1,39 @@
+# name: test/optimizer/pushdown/prepared_parameter_filter_pushdown.test
+# description: A prepared statement's filters on parameters, pushed into the scan, return each execution's rows
+# group: [pushdown]
+
+statement ok
+CREATE TABLE t AS SELECT range AS i, range % 3 AS j FROM range(10);
+
+statement ok
+PREPARE p AS SELECT i FROM t WHERE i = $1 ORDER BY i;
+
+query I
+EXECUTE p(3);
+----
+3
+
+query I
+EXECUTE p(7);
+----
+7
+
+query I
+EXECUTE p(NULL);
+----
+
+statement ok
+PREPARE q AS SELECT i FROM t WHERE j = $1 AND i > $2 ORDER BY i;
+
+query I
+EXECUTE q(1, 4);
+----
+7
+
+query I
+EXECUTE q(0, -1);
+----
+0
+3
+6
+9
