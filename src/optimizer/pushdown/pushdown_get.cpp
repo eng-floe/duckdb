@@ -110,10 +110,11 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 		barrier_filters.clear();
 	};
 
-	if (get.function.pushdown_complex_filter || get.function.filter_pushdown) {
-		// this scan supports some form of filter push-down
-		// check if there are any parameters
-		// if there are, invalidate them to force a re-bind on execution
+	// PROTOTYPE (Floe plan cache): only complex filter push-down plans by a parameter's value, pruning at optimize
+	// time by its placeholder; plain filter push-down hands the scan an expression filter that holds for any value,
+	// so a generic plan keeps the parameter there.
+	if (get.function.pushdown_complex_filter) {
+		// invalidate any parameter in the filters to force a re-bind on execution
 		for (auto &filter : filters) {
 			if (filter->filter->HasParameter()) {
 				// there is a parameter in the filters! invalidate it
