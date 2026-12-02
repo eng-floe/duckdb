@@ -1,0 +1,82 @@
+# name: test/sql/types/variant/variant_cast_to_variant_elements.test
+# description: Casting a VARIANT to a LIST or ARRAY of VARIANT keeps each element's value
+# group: [variant]
+
+require json
+
+query I
+SELECT list_transform('[1, null, "s", {"b": 1, "a": [1, {"z": null}]}, [], {}]'::JSON::VARIANT::VARIANT[],
+	lambda x: {'json': x::JSON, 'type': variant_typeof(x), 'is_null': x IS NULL});
+----
+[{'json': 1, 'type': UINT64, 'is_null': false}, {'json': NULL, 'type': VARIANT_NULL, 'is_null': true}, {'json': '"s"', 'type': VARCHAR, 'is_null': false}, {'json': '{"a":[1,{"z":null}],"b":1}', 'type': 'OBJECT(a, b)', 'is_null': false}, {'json': '[]', 'type': 'ARRAY(0)', 'is_null': false}, {'json': '{}', 'type': 'OBJECT()', 'is_null': false}]
+
+statement error
+SELECT '{"a": 1}'::JSON::VARIANT::VARIANT[];
+----
+Expected to find VARIANT(ARRAY), found VARIANT(OBJECT) instead
+
+query I
+SELECT TRY_CAST(v AS VARIANT[]) FROM (VALUES ('[1]'::JSON::VARIANT), ('{"a": 1}'::JSON::VARIANT), (NULL), ('[2, 3]'::JSON::VARIANT)) t(v);
+----
+[1]
+NULL
+NULL
+[2, 3]
+
+query I
+SELECT v::VARIANT[2] FROM (VALUES ('[1, 2]'::JSON::VARIANT), (NULL), ('[null, {"a": [1]}]'::JSON::VARIANT)) t(v);
+----
+[1, 2]
+NULL
+[NULL, {'a': [1]}]
+
+statement error
+SELECT '[1]'::JSON::VARIANT::VARIANT[2];
+----
+Array size '2' was expected, found '1'
+
+# a field that fails after a VARIANT field
+query II
+SELECT TRY_CAST(v AS STRUCT(a VARIANT, b INTEGER)), TRY_CAST(v AS STRUCT(l VARIANT[], b INTEGER))
+FROM (VALUES ('{"a": [1], "l": [1, "x"], "b": 2}'::JSON::VARIANT), ('{"a": 1, "l": [], "b": "x"}'::JSON::VARIANT)) t(v);
+----
+{'a': [1], 'b': 2}	{'l': [1, x], 'b': 2}
+NULL	NULL
+
+# several vectors, rows repeated by a join, and the elements' fields read afterwards
+query III
+SELECT count(*), sum(c.n::BIGINT), count(DISTINCT c.name::VARCHAR)
+FROM (
+	SELECT ('[' || string_agg('{"n": ' || j || ', "name": "f' || j || '"}', ',') || ']')::JSON::VARIANT AS v
+	FROM range(5000) r(i), range(i % 4) s(j)
+	GROUP BY i
+), range(3) u(k), unnest(v::VARIANT[]) w(c);
+----
+22500	15000	3
+
+# shredded storage
+load {TEST_DIR}/variant_cast_to_variant_elements.db
+
+statement ok
+SET variant_minimum_shredding_size = 0;
+
+statement ok
+SET force_variant_shredding = 'BIGINT[]';
+
+statement ok
+CREATE TABLE shredded AS SELECT i, ('[' || i || ', ' || (i * 2) || ']')::JSON::VARIANT AS v FROM range(4000) t(i);
+
+statement ok
+CHECKPOINT;
+
+restart
+
+query I
+SELECT DISTINCT vector_type(v) FROM shredded;
+----
+SHREDDED_VECTOR
+
+query II
+SELECT sum((v::VARIANT[])[2]::BIGINT), count(*) FILTER (WHERE len(v::VARIANT[]) = 2) FROM shredded;
+----
+15996000	4000

@@ -7,6 +7,7 @@
 #include "duckdb/common/vector/shredded_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
+#include "duckdb/common/vector/variant_vector.hpp"
 #include "yyjson_memory.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/common/types/variant.hpp"
@@ -14,6 +15,7 @@
 #include "duckdb/common/types/variant_visitor.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/scalar/variant_utils.hpp"
+#include "duckdb/function/variant/variant_normalize.hpp"
 #include "duckdb/common/serializer/varint.hpp"
 #include "duckdb/common/operator/decimal_cast_operators.hpp"
 #include "duckdb/common/operator/string_cast.hpp"
@@ -57,6 +59,8 @@ public:
 	optional<bool> varchar_cast_override;
 	//! If unsuccessful - the error of the conversion
 	string error;
+	//! The cast's own result: only its elements are copied as a whole vector
+	optional_ptr<const Vector> cast_result;
 };
 
 struct EmptyConversionPayloadFromVariant {};
@@ -650,6 +654,109 @@ static bool FindValues(UnifiedVariantVectorData &variant, idx_t row_index, Selec
 	return true;
 }
 
+//! The input value of each element of a LIST or ARRAY of VARIANT
+struct VariantElementSources {
+	explicit VariantElementSources(idx_t count) : rows(count), value_indexes(count), validity(count) {
+	}
+
+	SelectionVector rows;
+	SelectionVector value_indexes;
+	ValidityMask validity;
+
+public:
+	void Add(const UnifiedVariantVectorData &variant, idx_t row, const VariantNestedData &nested, idx_t offset) {
+		for (idx_t i = 0; i < nested.child_count; i++) {
+			rows.set_index(offset + i, row);
+			value_indexes.set_index(offset + i, variant.GetValuesIndex(row, nested.children_idx + i));
+		}
+	}
+};
+
+//! The element sources of 'result' when its VARIANT elements are copied as a whole vector, else nullptr
+static unique_ptr<VariantElementSources> VariantElementsOf(const FromVariantConversionData &conversion_data,
+                                                           const Vector &result, const Vector &child, idx_t offset,
+                                                           idx_t element_count) {
+	if (child.GetType().id() != LogicalTypeId::VARIANT || &result != conversion_data.cast_result.get()) {
+		return nullptr;
+	}
+	D_ASSERT(offset == 0);
+	return make_uniq<VariantElementSources>(element_count);
+}
+
+//! Fills the empty VARIANT vector 'result' with the first 'count' elements of 'sources' in one call; a VARIANT
+//! null is NULL
+static void CopyVariantElements(const UnifiedVariantVectorData &variant, const VariantElementSources &sources,
+                                Vector &result, idx_t count) {
+	auto &keys = VariantVector::GetKeys(result);
+	auto &children = VariantVector::GetChildren(result);
+	auto &values_list = VariantVector::GetValues(result);
+	auto &data = VariantVector::GetData(result);
+	D_ASSERT(ListVector::GetListSize(keys) == 0 && ListVector::GetListSize(children) == 0 &&
+	         ListVector::GetListSize(values_list) == 0);
+
+	auto &keys_entry = ListVector::GetChildMutable(keys);
+	OrderedOwningStringMap<uint32_t> dictionary(StringVector::GetStringAllocator(keys_entry));
+	vector<sel_t> key_slots;
+	unsafe_unique_array<data_t> blob;
+	idx_t blob_capacity = 0;
+
+	for (idx_t i = 0; i < count; i++) {
+		if (!sources.validity.RowIsValid(i)) {
+			FlatVector::SetNull(result, i, true);
+			continue;
+		}
+		auto row = sources.rows.get_index(i);
+		auto value_index = sources.value_indexes.get_index(i);
+		if (variant.GetTypeId(row, value_index) == VariantLogicalType::VARIANT_NULL) {
+			FlatVector::SetNull(result, i, true);
+			continue;
+		}
+		auto keys_size = ListVector::GetListSize(keys);
+		auto children_size = ListVector::GetListSize(children);
+		auto values_size = ListVector::GetListSize(values_list);
+		auto row_children = variant.GetChildrenListEntry(row).length;
+		ListVector::Reserve(keys, keys_size + row_children);
+		ListVector::Reserve(children, children_size + row_children);
+		ListVector::Reserve(values_list, values_size + variant.GetValuesListEntry(row).length);
+		if (key_slots.size() < keys_size + row_children) {
+			key_slots.resize(keys_size + row_children);
+		}
+		auto row_blob_size = variant.GetData(row).GetSize();
+		if (blob_capacity < row_blob_size) {
+			blob_capacity = row_blob_size;
+			blob = make_unsafe_uniq_array_uninitialized<data_t>(blob_capacity);
+		}
+
+		VariantVectorData result_data(result);
+		result_data.blob_data[i] = string_t(uint32_t(0));
+		result_data.keys_data[i].offset = keys_size;
+		result_data.children_data[i].offset = children_size;
+		result_data.values_data[i].offset = values_size;
+
+		SelectionVector keys_selvec(key_slots.data(), key_slots.size());
+		VariantNormalizerState state(i, result_data, dictionary, keys_selvec);
+		state.blob_data = blob.get();
+		VariantVisitor<VariantNormalizer>::Visit(variant, row, value_index, state);
+
+		result_data.blob_data[i] = StringVector::AddStringOrBlob(
+		    data, string_t(char_ptr_cast(blob.get()), UnsafeNumericCast<uint32_t>(state.blob_size)));
+		result_data.keys_data[i].length = state.keys_size;
+		result_data.children_data[i].length = state.children_size;
+		result_data.values_data[i].length = state.values_size;
+		ListVector::SetListSize(keys, keys_size + state.keys_size);
+		ListVector::SetListSize(children, children_size + state.children_size);
+		ListVector::SetListSize(values_list, values_size + state.values_size);
+	}
+
+	auto keys_size = ListVector::GetListSize(keys);
+	SelectionVector keys_selvec(keys_size);
+	for (idx_t i = 0; i < keys_size; i++) {
+		keys_selvec.set_index(i, key_slots[i]);
+	}
+	VariantUtils::FinalizeVariantKeys(result, dictionary, keys_selvec, keys_size);
+	keys_entry.Slice(keys_selvec, keys_size);
+}
+
 static bool CastVariant(FromVariantConversionData &conversion_data, Vector &result, const SelectionVector &sel,
                         idx_t offset, idx_t count, optional_idx row);
 
@@ -698,6 +805,7 @@ static bool ConvertVariantToList(FromVariantConversionData &conversion_data, Vec
 
 	ListVector::Reserve(result, total_offset + total_children);
 	auto &child = ListVector::GetChildMutable(result);
+	auto elements = VariantElementsOf(conversion_data, result, child, total_offset, total_children);
 	auto result_data = FlatVector::Writer<list_entry_t>(result, count, offset);
 	for (idx_t i = 0; i < count; i++) {
 		auto row_index = row.IsValid() ? row.GetIndex() : i;
@@ -714,6 +822,10 @@ static bool ConvertVariantToList(FromVariantConversionData &conversion_data, Vec
 		result_data.WriteValue(entry);
 		total_offset += entry.length;
 
+		if (elements) {
+			elements->Add(conversion_data.variant, row_index, child_data_entry, entry.offset);
+			continue;
+		}
 		FindValues(conversion_data.variant, row_index, new_sel, child_data_entry);
 		if (!CastVariant(conversion_data, child, new_sel, entry.offset, child_data_entry.child_count, row_index)) {
 			// a TRY_CAST reports the failure by returning false rather than throwing, so the writer has to be
@@ -721,6 +833,9 @@ static bool ConvertVariantToList(FromVariantConversionData &conversion_data, Vec
 			result_data.Truncate();
 			return false;
 		}
+	}
+	if (elements) {
+		CopyVariantElements(conversion_data.variant, *elements, child, total_offset);
 	}
 	ListVector::SetListSize(result, total_offset);
 	return true;
@@ -769,21 +884,35 @@ static bool ConvertVariantToArray(FromVariantConversionData &conversion_data, Ve
 
 	auto &child = ArrayVector::GetChildMutable(result);
 	idx_t total_offset = offset * array_size;
+	auto elements = VariantElementsOf(conversion_data, result, child, total_offset, count * array_size);
 	for (idx_t i = 0; i < count; i++) {
 		auto row_index = row.IsValid() ? row.GetIndex() : i;
 		auto &child_data_entry = child_data[i];
 
 		if (!validity.RowIsValid(i)) {
 			FlatVector::SetNull(result, offset + i, true);
+			if (elements) {
+				for (idx_t child_idx = 0; child_idx < array_size; child_idx++) {
+					elements->validity.SetInvalid(total_offset + child_idx);
+				}
+			}
 			total_offset += array_size;
 			continue;
 		}
 
+		if (elements) {
+			elements->Add(conversion_data.variant, row_index, child_data_entry, total_offset);
+			total_offset += array_size;
+			continue;
+		}
 		FindValues(conversion_data.variant, row_index, new_sel, child_data_entry);
 		if (!CastVariant(conversion_data, child, new_sel, total_offset, array_size, row_index)) {
 			return false;
 		}
 		total_offset += array_size;
+	}
+	if (elements) {
+		CopyVariantElements(conversion_data.variant, *elements, child, total_offset);
 	}
 	return true;
 }
@@ -1306,6 +1435,7 @@ static bool CastFromVARIANT(Vector &variant_vec, Vector &result, idx_t count, Ca
 		client = parameters.cast_data->Cast<ToVariantCastData>().client;
 	}
 	FromVariantConversionData conversion_data(variant_format, client);
+	conversion_data.cast_result = &result;
 
 	reference<const SelectionVector> sel(*ConstantVector::ZeroSelectionVector());
 	SelectionVector zero_sel;
