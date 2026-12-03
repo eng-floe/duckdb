@@ -145,7 +145,7 @@ static void GenerateRangeParameters(DataChunk &input, idx_t row_id, RangeFunctio
 	}
 	GetParameters(values, input.ColumnCount(), result.start, result.end, result.increment);
 	if (result.increment == 0) {
-		throw BinderException("interval cannot be 0!");
+		throw BinderException(Exception::InitializeExtraInfo("ZERO_STEP", QueryLocation()), "interval cannot be 0!");
 	}
 	result.empty_range = false;
 	if (result.start > result.end && result.increment > 0) {
@@ -405,7 +405,7 @@ static void GenerateRangeDateTimeParameters(DataChunk &input, idx_t row_id, Rang
 	}
 
 	if (result.increment.months == 0 && result.increment.days == 0 && result.increment.micros == 0) {
-		throw BinderException("interval cannot be 0!");
+		throw BinderException(Exception::InitializeExtraInfo("ZERO_STEP", QueryLocation()), "interval cannot be 0!");
 	}
 	// all elements should point in the same direction
 	if (result.increment.months > 0 || result.increment.days > 0 || result.increment.micros > 0) {
