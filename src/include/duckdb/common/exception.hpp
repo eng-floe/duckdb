@@ -208,6 +208,10 @@ private:
 class SyntaxException : public Exception {
 public:
 	DUCKDB_API explicit SyntaxException(const string &msg);
+	DUCKDB_API explicit SyntaxException(const unordered_map<string, string> &extra_info, const string &msg);
+
+	//! A LIKE escape string or pattern that misuses its escape character: subtype INVALID_ESCAPE
+	DUCKDB_API static SyntaxException InvalidEscape(const string &msg);
 
 	template <typename... ARGS>
 	explicit SyntaxException(const string &msg, ARGS &&...params)
