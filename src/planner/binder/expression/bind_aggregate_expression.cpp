@@ -54,7 +54,8 @@ static Value NegatePercentileValue(const Value &v, const bool desc) {
 
 	const auto frac = v.GetValue<double>();
 	if (frac < 0 || frac > 1) {
-		throw BinderException("PERCENTILEs can only take parameters in the range [0, 1]");
+		throw BinderException(Exception::InitializeExtraInfo("PERCENTILE_OUT_OF_RANGE", QueryLocation()),
+		                      "PERCENTILEs can only take parameters in the range [0, 1]");
 	}
 
 	if (!desc) {

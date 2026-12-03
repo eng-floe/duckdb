@@ -141,7 +141,8 @@ struct ICUTableRange {
 		}
 
 		if (result.increment.months == 0 && result.increment.days == 0 && result.increment.micros == 0) {
-			throw BinderException("interval cannot be 0!");
+			throw BinderException(Exception::InitializeExtraInfo("ZERO_STEP", QueryLocation()),
+			                      "interval cannot be 0!");
 		}
 		// all elements should point in the same direction
 		if (result.increment.months > 0 || result.increment.days > 0 || result.increment.micros > 0) {

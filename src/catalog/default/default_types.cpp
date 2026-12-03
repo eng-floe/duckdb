@@ -52,11 +52,13 @@ LogicalType BindDecimalType(BindLogicalTypeInput &input) {
 	auto scale = input.modifiers[1].GetValue().GetValue<uint8_t>();
 
 	if (width < 1 || width > Decimal::MAX_WIDTH_DECIMAL) {
-		throw BinderException(input.GetLocation(0), "DECIMAL type width must be between 1 and %d",
-		                      Decimal::MAX_WIDTH_DECIMAL);
+		throw BinderException(
+		    Exception::InitializeExtraInfo("INVALID_TYPE_MODIFIER", input.GetLocation(0)),
+		    StringUtil::Format("DECIMAL type width must be between 1 and %d", Decimal::MAX_WIDTH_DECIMAL));
 	}
 	if (scale > width) {
-		throw BinderException(input.GetLocation(1), "DECIMAL type scale cannot be greater than width");
+		throw BinderException(Exception::InitializeExtraInfo("INVALID_TYPE_MODIFIER", input.GetLocation(1)),
+		                      "DECIMAL type scale cannot be greater than width");
 	}
 	return LogicalType::DECIMAL(width, scale);
 }
