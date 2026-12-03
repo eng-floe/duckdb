@@ -6,7 +6,7 @@ require parquet
 statement error
 SELECT * FROM read_parquet('{DATA_DIR}/parquet-testing/variant_malicious.parquet');
 ----
-IO Error: Data corruption detected, read of length_in_bytes (1) would exceed buffer capacity
+IO Error: Data corruption detected, read of length_in_bytes (15) would exceed buffer capacity
 
 statement error
 SELECT variant_bytes_to_variant('\x01\x02\xC8\x05\x0A\x00\x00\x00\x00\x00'::BLOB);
@@ -82,3 +82,15 @@ query I
 SELECT variant_bytes_to_variant('\x01\x01\x00\x02ab\x02\x01\x00\x00\x02\x0C\x05'::BLOB)::VARCHAR;
 ----
 {'ab': 5}
+
+# ARRAY header claiming more elements than the value holds
+statement error
+SELECT variant_bytes_to_variant('\x01\x00\x00\x1F\xFF\xFF\xFF\xFF'::BLOB);
+----
+IO Error: Data corruption detected, read of length_in_bytes (17179869184) would exceed buffer capacity
+
+# OBJECT header claiming more fields than the value holds
+statement error
+SELECT variant_bytes_to_variant('\x01\x00\x00\x7E\xFF\xFF\xFF\xFF'::BLOB);
+----
+IO Error: Data corruption detected, read of length_in_bytes (34359738364) would exceed buffer capacity

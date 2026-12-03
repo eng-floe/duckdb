@@ -65,6 +65,7 @@ struct BinaryObjectReader {
 		field_ids = data;
 		field_offsets = data + (count * field_id_size);
 		values = field_offsets + (NumericCast<idx_t>(count + 1) * field_offset_size);
+		CheckBinaryRead(field_ids, NumericCast<idx_t>(values - field_ids), end);
 	}
 
 	string_t Key(idx_t i) const {
@@ -110,6 +111,8 @@ struct BinaryArrayReader {
 		}
 		field_offsets = data;
 		values = field_offsets + (NumericCast<idx_t>(count + 1) * field_offset_size);
+		//! The field offsets must fit in the value, before 'count' is used to size anything
+		CheckBinaryRead(field_offsets, NumericCast<idx_t>(values - field_offsets), end);
 	}
 
 	const_data_ptr_t end;
