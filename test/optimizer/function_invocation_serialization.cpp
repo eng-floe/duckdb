@@ -274,7 +274,14 @@ static const unordered_map<string, RuledOutInput> &RuledOutInputs() {
 	    {"+", {{Value::UINTEGER(NumericLimits<uint32_t>::Maximum()), Value::UINTEGER(1)}, "0"}},
 	    {"-", {{Value::UINTEGER(0), Value::UINTEGER(1)}, "4294967295"}},
 	    {"*", {{Value::UINTEGER(1U << 31), Value::UINTEGER(2)}, "0"}},
-	    {"__cast", {{Value::INTEGER(300)}, "44"}}};
+	    {"__cast", {{Value::INTEGER(300)}, "44"}},
+	    {"length", {{Value("é")}, "2"}},
+	    {"length_grapheme", {{Value("é")}, "2"}},
+	    {"lower", {{Value("É")}, "É"}},
+	    {"upper", {{Value("é")}, "é"}},
+	    {"substring", {{Value("éé")}, "é"}},
+	    {"substring_grapheme", {{Value("éé")}, "é"}},
+	    {"instr", {{Value("é1")}, "3"}}};
 	return inputs;
 }
 
@@ -344,12 +351,14 @@ TEST_CASE("Functions run the code statistics chose after serialization", "[seria
 	idx_t ran = 0;
 	for (const auto &sql :
 	     {"SELECT repeat(s, 3) FROM proven_input", "SELECT u + v, v - u, u * v, i // j, abs(i) FROM proven_input",
-	      "SELECT i::TINYINT, j::UTINYINT FROM proven_input"}) {
+	      "SELECT i::TINYINT, j::UTINYINT FROM proven_input",
+	      "SELECT length(s), length_grapheme(s), lower(s), upper(s), substring(s, 1, 2), substring_grapheme(s, 3), "
+	      "instr(s, '1') FROM proven_input"}) {
 		auto plan = PlanAndOptimize(connection, sql);
 		CheckRestoredCode(*connection.context, *plan, checked, ran);
 	}
-	REQUIRE(checked == 8);
-	REQUIRE(ran == 5);
+	REQUIRE(checked == 15);
+	REQUIRE(ran == 12);
 	connection.Rollback();
 }
 
