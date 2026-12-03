@@ -273,7 +273,8 @@ static const unordered_map<string, RuledOutInput> &RuledOutInputs() {
 	static const unordered_map<string, RuledOutInput> inputs {
 	    {"+", {{Value::UINTEGER(NumericLimits<uint32_t>::Maximum()), Value::UINTEGER(1)}, "0"}},
 	    {"-", {{Value::UINTEGER(0), Value::UINTEGER(1)}, "4294967295"}},
-	    {"*", {{Value::UINTEGER(1U << 31), Value::UINTEGER(2)}, "0"}}};
+	    {"*", {{Value::UINTEGER(1U << 31), Value::UINTEGER(2)}, "0"}},
+	    {"__cast", {{Value::INTEGER(300)}, "44"}}};
 	return inputs;
 }
 
@@ -342,12 +343,13 @@ TEST_CASE("Functions run the code statistics chose after serialization", "[seria
 	idx_t checked = 0;
 	idx_t ran = 0;
 	for (const auto &sql :
-	     {"SELECT repeat(s, 3) FROM proven_input", "SELECT u + v, v - u, u * v, i // j, abs(i) FROM proven_input"}) {
+	     {"SELECT repeat(s, 3) FROM proven_input", "SELECT u + v, v - u, u * v, i // j, abs(i) FROM proven_input",
+	      "SELECT i::TINYINT, j::UTINYINT FROM proven_input"}) {
 		auto plan = PlanAndOptimize(connection, sql);
 		CheckRestoredCode(*connection.context, *plan, checked, ran);
 	}
-	REQUIRE(checked == 6);
-	REQUIRE(ran == 3);
+	REQUIRE(checked == 8);
+	REQUIRE(ran == 5);
 	connection.Rollback();
 }
 

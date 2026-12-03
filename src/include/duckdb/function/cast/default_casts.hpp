@@ -116,6 +116,8 @@ struct CastStatisticsInput {
 
 	//! Replace the execution function while preserving the callback for later propagation passes
 	DUCKDB_API void SetFunction(cast_function_t new_function);
+	//! Run the faster function the statistics proved safe; a serialized plan keeps this choice
+	DUCKDB_API void UseStatisticsFunction();
 
 	const LogicalType &source_type;
 	const LogicalType &target_type;
@@ -176,6 +178,20 @@ public:
 	void SetStatisticsCallback(cast_statistics_t new_statistics) {
 		statistics = new_statistics;
 	}
+	//! The faster function the statistics callback can choose
+	void SetStatisticsFunction(cast_function_t new_function) {
+		statistics_function = new_function;
+	}
+	bool UsesStatisticsFunction() const {
+		return uses_statistics_function;
+	}
+	//! Run the faster function, once statistics proved it safe
+	void UseStatisticsFunction() {
+		if (statistics_function) {
+			function = statistics_function;
+			uses_statistics_function = true;
+		}
+	}
 	DUCKDB_API unique_ptr<BaseStatistics> PropagateStatistics(const LogicalType &source_type,
 	                                                          const LogicalType &target_type,
 	                                                          const BaseStatistics &child_stats,
@@ -184,6 +200,7 @@ public:
 	void SetFunction(cast_function_t new_function) {
 		function = new_function;
 		statistics = nullptr;
+		uses_statistics_function = false;
 	}
 
 private:
@@ -191,6 +208,8 @@ private:
 	init_cast_local_state_t init_local_state;
 	unique_ptr<BoundCastData> cast_data;
 	cast_statistics_t statistics = nullptr;
+	cast_function_t statistics_function = nullptr;
+	bool uses_statistics_function = false;
 	FunctionStability stability = FunctionStability::CONSISTENT;
 };
 
