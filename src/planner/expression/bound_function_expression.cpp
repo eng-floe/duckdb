@@ -179,6 +179,9 @@ void BoundFunctionExpression::Serialize(Serializer &serializer) const {
 	serializer.WriteProperty(201, "children", children);
 	FunctionSerializer::Serialize(serializer, function, bind_info.get());
 	serializer.WriteProperty(202, "is_operator", is_operator);
+	// statistics can prove a function cannot error, which binding again would lose
+	serializer.WritePropertyWithDefault(203, "cannot_error", function.GetErrorMode() == FunctionErrors::CANNOT_ERROR,
+	                                    false);
 }
 
 namespace {
@@ -217,6 +220,9 @@ unique_ptr<Expression> BoundFunctionExpression::Deserialize(Deserializer &deseri
 	    deserializer, CatalogType::SCALAR_FUNCTION_ENTRY, children, return_type);
 
 	auto is_operator = deserializer.ReadProperty<bool>(202, "is_operator");
+	if (deserializer.ReadPropertyWithExplicitDefault<bool>(203, "cannot_error", false)) {
+		entry.first.SetErrorMode(FunctionErrors::CANNOT_ERROR);
+	}
 
 	RestoreErasedLambdaChild(entry.first, entry.second.get(), children);
 

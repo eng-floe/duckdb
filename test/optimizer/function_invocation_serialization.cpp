@@ -260,6 +260,48 @@ TEST_CASE("Compressed materialization functions retain their identity across cop
 	connection.Rollback();
 }
 
+static void CheckRestoredCode(ClientContext &context, LogicalOperator &plan, idx_t &checked) {
+	LogicalOperatorVisitor::EnumerateExpressions(plan, [&](unique_ptr<Expression> *root) {
+		ExpressionIterator::VisitExpression<BoundFunctionExpression>(
+		    **root, [&](const BoundFunctionExpression &expression) {
+			    MemoryStream stream(Allocator::Get(context));
+			    BinarySerializer::Serialize(expression, stream);
+			    stream.Rewind();
+			    bound_parameter_map_t parameters;
+			    auto copy = BinaryDeserializer::Deserialize<Expression>(stream, context, parameters);
+			    auto &restored = copy->Cast<BoundFunctionExpression>();
+			    auto name = expression.Function().GetName().GetIdentifierName();
+			    CAPTURE(name);
+			    REQUIRE(expression.Function().GetErrorMode() == restored.Function().GetErrorMode());
+			    REQUIRE(bool(expression.BindInfo()) == bool(restored.BindInfo()));
+			    if (expression.BindInfo()) {
+				    REQUIRE(expression.BindInfo()->Equals(*restored.BindInfo()));
+			    }
+			    checked++;
+		    });
+	});
+	for (auto &child : plan.children) {
+		CheckRestoredCode(context, *child, checked);
+	}
+}
+
+TEST_CASE("Functions run the code statistics chose after serialization", "[serialization][function_invocation]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	REQUIRE_NO_FAIL(
+	    connection.Query("CREATE TABLE proven_input AS "
+	                     "SELECT (i - 50)::INTEGER i, (i + 1)::INTEGER j, i::UINTEGER u, (i + 100)::UINTEGER v, "
+	                     "i::VARCHAR s FROM range(100) r(i)"));
+	connection.BeginTransaction();
+	idx_t checked = 0;
+	for (const auto &sql : {"SELECT repeat(s, 3) FROM proven_input"}) {
+		auto plan = PlanAndOptimize(connection, sql);
+		CheckRestoredCode(*connection.context, *plan, checked);
+	}
+	REQUIRE(checked == 1);
+	connection.Rollback();
+}
+
 static optional_ptr<LogicalSecureView> FindSecureView(LogicalOperator &op) {
 	if (op.type == LogicalOperatorType::LOGICAL_SECURE_VIEW) {
 		return op.Cast<LogicalSecureView>();
