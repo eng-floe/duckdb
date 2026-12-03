@@ -35,7 +35,23 @@ SELECT '[1]'::JSON::VARIANT::VARIANT[2];
 ----
 Array size '2' was expected, found '1'
 
-# a field that fails after a VARIANT field
+query I
+SELECT TRY_CAST(v AS VARIANT[2]) FROM (VALUES ('[1, 2]'::JSON::VARIANT), ('[1]'::JSON::VARIANT), (NULL), ('{"a": 1}'::JSON::VARIANT), ('[3, 4]'::JSON::VARIANT)) t(v);
+----
+[1, 2]
+NULL
+NULL
+NULL
+[3, 4]
+
+# sorting the keys moves the small arrays after the large one, so their children indexes need more bytes
+query III
+SELECT len(e[1].a::VARIANT[]), e[1].z::JSON, e[1].y::JSON
+FROM (SELECT ('[{"z": [1], "y": [1], "x": [1], "a": [' || string_agg('0', ',') || ']}]')::JSON::VARIANT::VARIANT[] AS e FROM range(200));
+----
+200	[1]	[1]
+
+# a field that fails after a VARIANT field; a VARIANT inside a STRUCT keeps the per-row path
 query II
 SELECT TRY_CAST(v AS STRUCT(a VARIANT, b INTEGER)), TRY_CAST(v AS STRUCT(l VARIANT[], b INTEGER))
 FROM (VALUES ('{"a": [1], "l": [1, "x"], "b": 2}'::JSON::VARIANT), ('{"a": 1, "l": [], "b": "x"}'::JSON::VARIANT)) t(v);

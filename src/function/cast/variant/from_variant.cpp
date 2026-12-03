@@ -679,6 +679,7 @@ static unique_ptr<VariantElementSources> VariantElementsOf(const FromVariantConv
 	if (child.GetType().id() != LogicalTypeId::VARIANT || &result != conversion_data.cast_result.get()) {
 		return nullptr;
 	}
+	// the cast's own result is written from its first row
 	D_ASSERT(offset == 0);
 	return make_uniq<VariantElementSources>(element_count);
 }
@@ -691,6 +692,7 @@ static void CopyVariantElements(const UnifiedVariantVectorData &variant, const V
 	auto &children = VariantVector::GetChildren(result);
 	auto &values_list = VariantVector::GetValues(result);
 	auto &data = VariantVector::GetData(result);
+	// the elements are appended to an empty VARIANT vector, whose keys are finalized once at the end
 	D_ASSERT(ListVector::GetListSize(keys) == 0 && ListVector::GetListSize(children) == 0 &&
 	         ListVector::GetListSize(values_list) == 0);
 
@@ -721,7 +723,8 @@ static void CopyVariantElements(const UnifiedVariantVectorData &variant, const V
 		if (key_slots.size() < keys_size + row_children) {
 			key_slots.resize(keys_size + row_children);
 		}
-		auto row_blob_size = variant.GetData(row).GetSize();
+		// sorted object keys can widen each value's children index by up to four bytes
+		auto row_blob_size = variant.GetData(row).GetSize() + 4 * variant.GetValuesListEntry(row).length;
 		if (blob_capacity < row_blob_size) {
 			blob_capacity = row_blob_size;
 			blob = make_unsafe_uniq_array_uninitialized<data_t>(blob_capacity);
