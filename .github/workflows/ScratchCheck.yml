@@ -77,3 +77,132 @@ jobs:
           sys.exit(0 if files else "no changed translation unit is in the compile database")
           EOF
           python3 ../../scripts/run-clang-tidy.py -quiet -j "$(nproc)" -clang-tidy-binary clang-tidy-20 '${{ steps.files.outputs.regex }}'
+
+  linux-relassert:
+    name: Linux Relassert (build, all fast tests, benchmark SQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    container:
+      image: ghcr.io/duckdb/duckdb-ci/manylinux_2_28_amd64_main:20261125-2939f510
+    env:
+      TREAT_WARNINGS_AS_ERRORS: 1
+      GEN: ninja
+      CRASH_ON_ASSERT: 1
+      FORCE_DEBUG: 1
+      FORCE_ASSERT: 1
+      EXPORT_DYNAMIC_SYMBOLS: 1
+      REDUCE_SYMBOLS: 1
+      EXTENSION_STATIC_BUILD: 0
+      CORE_EXTENSIONS: "icu;tpch;tpcds;fts;json;inet;parquet;autocomplete"
+      LINK_CORE_EXTENSIONS: 1
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python3 scripts/ci/retry.py -- make relassert
+      - name: Test
+        shell: bash
+        run: make unittest_relassert
+      - name: Test Benchmark SQL
+        if: success() || failure()
+        shell: bash
+        run: make test_benchmark_sql
+
+  linux-release:
+    name: Linux Release (build, configs, vector verification, all unit tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    container:
+      image: ghcr.io/duckdb/duckdb-ci/manylinux_2_28_amd64_main:20261125-2939f510
+    env:
+      GEN: ninja
+      BUILD_BENCHMARK: 1
+      BUILD_JEMALLOC: 1
+      FORCE_WARN_UNUSED: 1
+      CORE_EXTENSIONS: "icu;tpch;tpcds;fts;json;inet;parquet;autocomplete"
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python3 scripts/ci/retry.py -- make release
+      - name: Fast tests
+        shell: bash
+        run: build/release/test/run --track-runtime 5 --test-flags="--thread-stack-size 131072"
+      - name: Configs (query verification)
+        if: success() || failure()
+        shell: bash
+        run: make test_configs_query_verification
+      - name: Configs (execution)
+        if: success() || failure()
+        shell: bash
+        run: make test_configs_execution
+      - name: Configs (persistence)
+        if: success() || failure()
+        shell: bash
+        run: make test_configs_persistence
+      - name: Configs (storage engine)
+        if: success() || failure()
+        shell: bash
+        run: make test_configs_storage_engine
+      - name: Vector verification
+        if: success() || failure()
+        shell: bash
+        run: make test_vector
+      - name: Synchronous table scan
+        if: success() || failure()
+        shell: bash
+        run: make test_table_scan
+      - name: All unit tests (including slow)
+        if: success() || failure()
+        shell: bash
+        run: make allunit T="--test-flags='--thread-stack-size 131072'"
+
+  vector-sizes:
+    name: Vector Sizes (STANDARD_VECTOR_SIZE=2, gcc)
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    container:
+      image: ghcr.io/duckdb/duckdb-ci/ubuntu_24_04_amd64_compat:20261125-2939f510
+    env:
+      CC: gcc
+      CXX: g++
+      GEN: ninja
+      DUCKDB_TEST_DESCRIPTION: 'Compiled with STANDARD_VECTOR_SIZE=2. Use require vector_size 2048 to skip tests.'
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          STANDARD_VECTOR_SIZE=2 make reldebug
+      - name: Test
+        shell: bash
+        run: make unittest_reldebug UNITTEST_SLOW_FLAGS="--track-runtime 30"
+
+  windows:
+    name: Windows (64 Bit, clang-cl)
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      GEN: ninja
+      CC: clang-cl
+      CXX: clang-cl
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Set up MSVC environment (x64)
+        uses: ./.github/actions/setup-msvc-env
+      - name: Build
+        shell: bash
+        run: |
+          python scripts/ci/retry.py -- python scripts/windows_ci.py
+          python scripts/ci/retry.py -- make windows_release
+      - name: Test
+        shell: bash
+        run: python test/run.py
