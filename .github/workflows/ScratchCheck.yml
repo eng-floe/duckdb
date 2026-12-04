@@ -1,87 +1,23 @@
-# Throwaway: runs upstream's prepare checks and clang-tidy on the commits below this one.
-name: ScratchCheck
+# Throwaway: A/B the fts failures between the upstream base and PR 1, in the relassert configuration.
+name: ScratchFts
 on:
   push:
     branches:
-      - jch-scratch-ci
+      - jch-scratch-fts
 
 jobs:
-  prepare:
-    name: Prepare checks (format, generated files, enums)
+  fts:
+    name: fts relassert (${{ matrix.name }})
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-
-      - name: Changed files against upstream main
-        shell: bash
-        run: |
-          git fetch --no-tags https://github.com/duckdb/duckdb.git main
-          base="$(git merge-base FETCH_HEAD HEAD)"
-          echo "base=$base"
-          git diff --name-only --diff-filter=ACMR "$base" HEAD -- \
-            CMakeLists.txt src benchmark test tools examples extension scripts > "$RUNNER_TEMP/changed-format-files.txt"
-          cat "$RUNNER_TEMP/changed-format-files.txt"
-
-      - name: Run prepare checks (as in Main.yml, without the CI script unit tests)
-        timeout-minutes: 15
-        shell: bash
-        run: |
-          python3 scripts/ci/retry.py --timeout 2m -- make -j4 prepare_tools
-          PYTHON=.cache/prepare-venv/bin/python \
-            make generate-files extension-patch-check -j "$(nproc)" -Otarget
-          PYTHON=.cache/prepare-venv/bin/python \
-            FORMAT_FILES_FROM="$RUNNER_TEMP/changed-format-files.txt" \
-            make format-check-files enum-integrity-check -j "$(nproc)" -Otarget
-          echo "::group::Check generated files"
-          git diff --exit-code
-          echo "::endgroup::"
-
-  tidy:
-    name: Tidy Check on changed files
-    runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/duckdb/duckdb-ci/ubuntu_24_04_amd64_lint:20261125-2939f510
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - name: Changed translation units
-        id: files
-        shell: bash
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git fetch --no-tags https://github.com/duckdb/duckdb.git main
-          base="$(git merge-base FETCH_HEAD HEAD)"
-          regex="$(git diff --name-only --diff-filter=ACMR "$base" HEAD -- src test | grep '\.cpp$' | sed 's/\./\\./g' | paste -sd'|')"
-          echo "regex=$regex"
-          echo "regex=$regex" >> "$GITHUB_OUTPUT"
-
-      - name: Tidy Check (clang-tidy, same configuration as make tidy-check)
-        if: steps.files.outputs.regex != ''
-        shell: bash
-        run: |
-          mkdir -p build/tidy
-          cd build/tidy
-          cmake -DCLANG_TIDY=1 -DSTATIC_LIFETIME_WARNINGS=1 -DDISABLE_UNITY=1 -DBUILD_EXTENSIONS=parquet -DBUILD_SHELL=0 ../..
-          python3 - "${{ steps.files.outputs.regex }}" <<'EOF'
-          import json, re, sys
-          files = [e["file"] for e in json.load(open("compile_commands.json")) if re.search(sys.argv[1], e["file"])]
-          print("\n".join(files))
-          sys.exit(0 if files else "no changed translation unit is in the compile database")
-          EOF
-          python3 ../../scripts/run-clang-tidy.py -quiet -j "$(nproc)" -clang-tidy-binary clang-tidy-20 '${{ steps.files.outputs.regex }}'
-
-  linux-relassert:
-    name: Linux Relassert (build, all fast tests, benchmark SQL)
-    runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: base 68b6cce606d
+            ref: 68b6cce606d661abb2e8f818e468c0cfbca759ba
+          - name: PR 1 70a4c4f3093
+            ref: 70a4c4f3093
     container:
       image: ghcr.io/duckdb/duckdb-ci/manylinux_2_28_amd64_main:20261125-2939f510
     env:
@@ -97,112 +33,23 @@ jobs:
       LINK_CORE_EXTENSIONS: 1
     steps:
       - uses: actions/checkout@v5
-      - name: Build
-        shell: bash
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          python3 scripts/ci/retry.py -- make relassert
-      - name: Test
-        shell: bash
-        run: make unittest_relassert
-      - name: Test Benchmark SQL
-        if: success() || failure()
-        shell: bash
-        run: make test_benchmark_sql
-
-  linux-release:
-    name: Linux Release (build, configs, vector verification, all unit tests)
-    runs-on: ubuntu-latest
-    timeout-minutes: 360
-    container:
-      image: ghcr.io/duckdb/duckdb-ci/manylinux_2_28_amd64_main:20261125-2939f510
-    env:
-      GEN: ninja
-      BUILD_BENCHMARK: 1
-      BUILD_JEMALLOC: 1
-      FORCE_WARN_UNUSED: 1
-      CORE_EXTENSIONS: "icu;tpch;tpcds;fts;json;inet;parquet;autocomplete"
-    steps:
-      - uses: actions/checkout@v5
-      - name: Build
-        shell: bash
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          python3 scripts/ci/retry.py -- make release
-      - name: Fast tests
-        shell: bash
-        run: build/release/test/run --track-runtime 5 --test-flags="--thread-stack-size 131072"
-      - name: Configs (query verification)
-        if: success() || failure()
-        shell: bash
-        run: make test_configs_query_verification
-      - name: Configs (execution)
-        if: success() || failure()
-        shell: bash
-        run: make test_configs_execution
-      - name: Configs (persistence)
-        if: success() || failure()
-        shell: bash
-        run: make test_configs_persistence
-      - name: Configs (storage engine)
-        if: success() || failure()
-        shell: bash
-        run: make test_configs_storage_engine
-      - name: Vector verification
-        if: success() || failure()
-        shell: bash
-        run: make test_vector
-      - name: Synchronous table scan
-        if: success() || failure()
-        shell: bash
-        run: make test_table_scan
-      - name: All unit tests (including slow)
-        if: success() || failure()
-        shell: bash
-        run: make allunit T="--test-flags='--thread-stack-size 131072'"
-
-  vector-sizes:
-    name: Vector Sizes (STANDARD_VECTOR_SIZE=2, gcc)
-    runs-on: ubuntu-latest
-    timeout-minutes: 360
-    container:
-      image: ghcr.io/duckdb/duckdb-ci/ubuntu_24_04_amd64_compat:20261125-2939f510
-    env:
-      CC: gcc
-      CXX: g++
-      GEN: ninja
-      DUCKDB_TEST_DESCRIPTION: 'Compiled with STANDARD_VECTOR_SIZE=2. Use require vector_size 2048 to skip tests.'
-    steps:
-      - uses: actions/checkout@v5
-      - name: Build
-        shell: bash
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          STANDARD_VECTOR_SIZE=2 make reldebug
-      - name: Test
-        shell: bash
-        run: make unittest_reldebug UNITTEST_SLOW_FLAGS="--track-runtime 30"
-
-  windows:
-    name: Windows (64 Bit, clang-cl)
-    runs-on: windows-2022
-    timeout-minutes: 360
-    env:
-      GEN: ninja
-      CC: clang-cl
-      CXX: clang-cl
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
         with:
-          python-version: '3.12'
-      - name: Set up MSVC environment (x64)
-        uses: ./.github/actions/setup-msvc-env
-      - name: Build
+          fetch-depth: 0
+      - name: Check out the commit under test
         shell: bash
         run: |
-          python scripts/ci/retry.py -- python scripts/windows_ci.py
-          python scripts/ci/retry.py -- make windows_release
-      - name: Test
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git checkout --detach ${{ matrix.ref }}
+          git log --oneline -1
+      - name: Build
         shell: bash
-        run: python test/run.py
+        run: python3 scripts/ci/retry.py -- make relassert
+      - name: fts tests
+        shell: bash
+        run: |
+          status=0
+          for t in test_boolean_query test_layered_search; do
+            build/relassert/test/unittest "extension/external/fts/test/sql/fts/$t.test" || status=1
+          done
+          build/relassert/test/unittest "extension/external/fts/test/sql/*" || status=1
+          exit $status
