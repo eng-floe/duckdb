@@ -27,13 +27,11 @@ ExecutorTask::~ExecutorTask() {
 }
 
 void ExecutorTask::Deschedule() {
-	auto this_ptr = shared_from_this();
-	executor.AddToBeRescheduled(this_ptr);
+	executor.AddToBeRescheduled(*this);
 }
 
 void ExecutorTask::Reschedule() {
-	auto this_ptr = shared_from_this();
-	executor.RescheduleTask(this_ptr);
+	executor.RescheduleTask(*this);
 }
 
 TaskExecutionResult ExecutorTask::Execute(TaskExecutionMode mode) {
