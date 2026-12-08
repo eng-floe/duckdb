@@ -1,0 +1,234 @@
+# name: test/sql/pragma/profiling/test_profile_operator_params.test
+# description: Test that profile_operator_params leaves operator parameters out of a query's own profile, not out of EXPLAIN ANALYZE
+# group: [profiling]
+
+query I
+SELECT current_setting('profile_operator_params');
+----
+true
+
+statement error
+SET profile_operator_params = 'maybe';
+----
+<REGEX>:.*maybe.*
+
+statement ok
+CREATE TABLE probe AS SELECT i, 'k' || i AS s FROM range(100000) t(i);
+
+statement ok
+CREATE TABLE build AS SELECT i FROM range(100, 110) t(i);
+
+# by default, a query's own profile holds each operator's parameters
+
+statement ok
+PRAGMA enable_profiling = 'json';
+
+statement ok
+PRAGMA profiling_output = '{TEST_DIR}/profile_operator_params.json';
+
+statement ok
+SELECT SUM(i) FROM probe WHERE i > 500;
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT content LIKE '%Sequential Scan%' FROM read_text('{TEST_DIR}/profile_operator_params.json');
+----
+true
+
+statement ok
+PRAGMA enable_profiling = 'json';
+
+statement ok
+PRAGMA profiling_output = '{TEST_DIR}/profile_operator_params.json';
+
+statement ok
+SELECT COUNT(*) FROM probe WHERE s = 'k42';
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT content LIKE '%"Filters"%k42%' FROM read_text('{TEST_DIR}/profile_operator_params.json');
+----
+true
+
+# with the setting off, it does not
+
+statement ok
+SET profile_operator_params = false;
+
+query I
+SELECT current_setting('profile_operator_params');
+----
+false
+
+statement ok
+PRAGMA enable_profiling = 'json';
+
+statement ok
+PRAGMA profiling_output = '{TEST_DIR}/profile_operator_params.json';
+
+statement ok
+SELECT SUM(i) FROM probe WHERE i > 500;
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT content LIKE '%Sequential Scan%' FROM read_text('{TEST_DIR}/profile_operator_params.json');
+----
+false
+
+statement ok
+PRAGMA enable_profiling = 'json';
+
+statement ok
+PRAGMA profiling_output = '{TEST_DIR}/profile_operator_params.json';
+
+statement ok
+SELECT COUNT(*) FROM probe WHERE s = 'k42';
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT content LIKE '%"Filters"%' FROM read_text('{TEST_DIR}/profile_operator_params.json');
+----
+false
+
+# EXPLAIN ANALYZE renders in the last profiling format, so go back to the text tree
+
+statement ok
+RESET profiling_output;
+
+statement ok
+PRAGMA enable_profiling = 'query_tree';
+
+statement ok
+PRAGMA disable_profiling;
+
+# EXPLAIN ANALYZE still renders them, read as it finalizes its profile
+
+query II
+EXPLAIN ANALYZE SELECT SUM(i) FROM probe WHERE i > 500;
+----
+analyzed_plan	<REGEX>:.*Sequential Scan.*Filters:.*
+
+query II
+EXPLAIN ANALYZE SELECT COUNT(*) FROM probe WHERE s = 'k42';
+----
+analyzed_plan	<REGEX>:.*Filters:.*k42.*
+
+# including the final dynamic filters a join pushed into its probe scan
+
+query II
+EXPLAIN ANALYZE SELECT COUNT(*) FROM probe JOIN build USING (i);
+----
+analyzed_plan	<REGEX>:.*Dynamic Filters:.*
+
+# without dynamic filters, its parameters are the same as with the setting on
+
+statement ok
+SET tracked_metrics = ['operator.type', 'operator.extra_info'];
+
+query II nosort explain_params
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT COUNT(*) FROM probe WHERE i > 500 AND s LIKE 'k1%';
+----
+
+statement ok
+SET profile_operator_params = true;
+
+query II nosort explain_params
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT COUNT(*) FROM probe WHERE i > 500 AND s LIKE 'k1%';
+----
+
+statement ok
+RESET tracked_metrics;
+
+# a query's results do not change
+
+statement ok
+SET profile_operator_params = false;
+
+query I
+SELECT COUNT(*) FROM probe JOIN build USING (i);
+----
+10
+
+statement ok
+RESET profile_operator_params;
+
+query I
+SELECT current_setting('profile_operator_params');
+----
+true
+
+# set for the database, it applies to every session that does not set its own
+
+statement ok
+SET GLOBAL profile_operator_params = false;
+
+query I
+SELECT current_setting('profile_operator_params');
+----
+false
+
+query I con2
+SELECT current_setting('profile_operator_params');
+----
+false
+
+statement ok
+PRAGMA enable_profiling = 'json';
+
+statement ok
+PRAGMA profiling_output = '{TEST_DIR}/profile_operator_params.json';
+
+statement ok
+SELECT SUM(i) FROM probe WHERE i > 500;
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT content LIKE '%Sequential Scan%' FROM read_text('{TEST_DIR}/profile_operator_params.json');
+----
+false
+
+statement ok
+SET profile_operator_params = true;
+
+statement ok
+PRAGMA enable_profiling = 'json';
+
+statement ok
+PRAGMA profiling_output = '{TEST_DIR}/profile_operator_params.json';
+
+statement ok
+SELECT SUM(i) FROM probe WHERE i > 500;
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT content LIKE '%Sequential Scan%' FROM read_text('{TEST_DIR}/profile_operator_params.json');
+----
+true
+
+query I con2
+SELECT current_setting('profile_operator_params');
+----
+false
+
+statement ok
+RESET GLOBAL profile_operator_params;
+
+statement ok
+RESET profile_operator_params;
+
+query I con2
+SELECT current_setting('profile_operator_params');
+----
+true

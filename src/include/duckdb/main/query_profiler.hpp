@@ -85,6 +85,10 @@ public:
 
 public:
 	DUCKDB_API bool IsEnabled() const;
+	//! Whether the running query reads operator parameters as its plan is built and run
+	bool ReadsOperatorParams() const {
+		return read_operator_params;
+	}
 	//! Create the TreeRenderer for the given profiler format name (e.g. "json", "query_tree"). Returns nullptr for the
 	//! "no_output" format, and throws if the format name is not recognized.
 	DUCKDB_API unique_ptr<TreeRenderer> CreateProfiler(const string &name) const;
@@ -258,6 +262,8 @@ private:
 	reference_set_t<const PhysicalOperator> collapsed_operators;
 	//! Whether the plan the tree map refers to is still alive
 	bool plan_alive = false;
+	//! profile_operator_params, as the running query's profile was initialized
+	bool read_operator_params = true;
 	//! What EndPlan reads the last profile of the plan with, if anything
 	std::function<void(const TreeMap &)> on_plan_end;
 	//! Whether or not we are running as part of a explain_analyze query
@@ -283,6 +289,8 @@ public:
 
 private:
 	void FinalizeMetricsInternal();
+	//! Read each operator's parameters into its extra info (lock held, plan alive).
+	void ReadOperatorParams();
 	//! Write metrics to log without acquiring the lock (must be called with lock held).
 	void ToLogInternal() const;
 

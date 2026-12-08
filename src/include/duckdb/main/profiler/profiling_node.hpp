@@ -93,6 +93,8 @@ public:
 private:
 	//! Whether or not the profiler is enabled
 	bool enabled;
+	//! Whether an operator's parameters are read as this thread first runs it
+	bool read_params;
 	//! The timer used to time the execution time of the individual Physical Operators
 	Profiler op;
 	//! The stack of Physical Operators that are currently active

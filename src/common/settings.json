@@ -1400,6 +1400,13 @@
         "is_deprecated": true
     },
     {
+        "name": "profile_operator_params",
+        "description": "Whether the profile renders each operator's parameters as the plan is built and as each thread first runs it. When off, only EXPLAIN ANALYZE renders them, once, as it finalizes its profile.",
+        "type": "BOOLEAN",
+        "default_scope": "local",
+        "default_value": "true"
+    },
+    {
         "name": "profiling_coverage",
         "description": "The profiling coverage, either SELECT (only SELECT queries) or ALL (all queries are profiled).",
         "type": "VARCHAR",
