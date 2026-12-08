@@ -31,6 +31,7 @@ class OperatorState;
 class QueryProfiler;
 class ThreadContext;
 class Task;
+class ExecutorTask;
 
 struct PipelineEventStack;
 struct ProducerToken;
@@ -95,10 +96,10 @@ public:
 	void Flush(ThreadContext &context);
 
 	//! Reschedules a task that was blocked
-	void RescheduleTask(shared_ptr<Task> &task);
+	void RescheduleTask(ExecutorTask &task);
 
 	//! Add the task to be rescheduled
-	void AddToBeRescheduled(shared_ptr<Task> &task);
+	void AddToBeRescheduled(ExecutorTask &task);
 
 	//! Returns the progress of the pipelines
 	idx_t GetPipelinesProgress(ProgressData &progress);

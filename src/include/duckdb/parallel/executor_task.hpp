@@ -33,6 +33,8 @@ public:
 	shared_ptr<Event> event;
 	unique_ptr<ThreadContext> thread_context;
 	optional_ptr<const PhysicalOperator> op;
+	//! Woken while not parked, under executor_lock: its next Deschedule runs it again, at most one spurious run
+	bool woken_early = false;
 
 private:
 	ClientContext &context;
