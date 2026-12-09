@@ -277,8 +277,6 @@ static const unordered_map<string, RuledOutInput> &RuledOutInputs() {
 	    {"__cast", {{Value::INTEGER(300)}, "44"}},
 	    {"length", {{Value("é")}, "2"}},
 	    {"length_grapheme", {{Value("é")}, "2"}},
-	    {"lower", {{Value("É")}, "É"}},
-	    {"upper", {{Value("é")}, "é"}},
 	    {"substring", {{Value("éé")}, "é"}},
 	    {"substring_grapheme", {{Value("éé")}, "é"}},
 	    {"instr", {{Value("é1")}, "3"}}};
@@ -287,7 +285,7 @@ static const unordered_map<string, RuledOutInput> &RuledOutInputs() {
 
 //! Functions with no ruled-out input to run, checked by the choice their bind data records instead
 static const unordered_set<string> &RecordedChoices() {
-	static const unordered_set<string> names {"//", "abs"};
+	static const unordered_set<string> names {"//", "abs", "lower", "upper"};
 	return names;
 }
 
@@ -358,7 +356,7 @@ TEST_CASE("Functions run the code statistics chose after serialization", "[seria
 		CheckRestoredCode(*connection.context, *plan, checked, ran);
 	}
 	REQUIRE(checked == 15);
-	REQUIRE(ran == 12);
+	REQUIRE(ran == 10);
 	connection.Rollback();
 }
 
