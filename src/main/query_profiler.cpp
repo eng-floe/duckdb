@@ -471,7 +471,9 @@ void QueryProfiler::RenderProfilingNodeTree(TreeRenderer &renderer, BaseTreeRend
 }
 
 OperatorProfiler::OperatorProfiler(ClientContext &context) : context(context) {
-	enabled = QueryProfiler::Get(context).IsEnabled();
+	auto &profiler = QueryProfiler::Get(context);
+	enabled = profiler.IsEnabled();
+	read_params = profiler.ReadsOperatorParams();
 }
 
 void OperatorProfiler::StartOperator(optional_ptr<const PhysicalOperator> phys_op) {
@@ -483,7 +485,7 @@ void OperatorProfiler::StartOperator(optional_ptr<const PhysicalOperator> phys_o
 	}
 	active_operator = phys_op;
 
-	if (!OperatorMetricsIsInitialized(*active_operator)) {
+	if (read_params && !OperatorMetricsIsInitialized(*active_operator)) {
 		// first time calling into this operator - fetch the info
 		auto &info = GetOperatorMetrics(*active_operator);
 		info.SetExtraInfo(active_operator->ParamsToString());
@@ -1128,8 +1130,9 @@ unique_ptr<ProfilingNode> QueryProfiler::CreateTree(const PhysicalOperator &root
 
 	info.name = root_p.GetName();
 	info.operator_type = root_p.type;
-	auto params = root_p.ParamsToString();
-	info.SetExtraInfo(std::move(params));
+	if (read_operator_params) {
+		info.SetExtraInfo(root_p.ParamsToString());
+	}
 
 	tree_map.insert(make_pair(reference<const PhysicalOperator>(root_p), reference<ProfilingNode>(*node)));
 	if (root_p.type == PhysicalOperatorType::CTE_SCAN) {
@@ -1153,6 +1156,7 @@ void QueryProfiler::Initialize(const PhysicalOperator &root_op) {
 		return;
 	}
 	query_requires_profiling = false;
+	read_operator_params = Settings::Get<ProfileOperatorParamsSetting>(context);
 	root = CreateTree(root_op, 0);
 	if (!query_requires_profiling) {
 		// query does not require profiling: disable profiling for this query
@@ -1268,6 +1272,18 @@ static void CollapseSecureViews(ProfilingNode &node, QueryProfiler::TreeMap &tre
 	}
 }
 
+void QueryProfiler::ReadOperatorParams() {
+	for (auto &entry : tree_map) {
+		auto &info = entry.second.get().GetOperatorMetrics();
+		// what the operator reported as it ran wins over a parameter of the same name
+		auto extra_info = entry.first.get().ParamsToString();
+		for (const auto &reported : info.GetExtraInfo()) {
+			extra_info[reported.first] = reported.second;
+		}
+		info.SetExtraInfo(std::move(extra_info));
+	}
+}
+
 void QueryProfiler::FinalizeMetricsInternal() {
 	if (metrics_finalized || !IsEnabled() || !metrics) {
 		return;
@@ -1281,6 +1297,9 @@ void QueryProfiler::FinalizeMetricsInternal() {
 		// operators of the view in would expose how much of the table behind it was scanned. The time of the view
 		// is accumulated onto its boundary node, so the total CPU time still covers the whole query.
 		CollapseSecureViews(*root, tree_map, collapsed_operators);
+		if (is_explain_analyze && plan_alive && !read_operator_params) {
+			ReadOperatorParams();
+		}
 		OperatorMetrics cumulative_metrics;
 		MergeOperatorMeasurements(*root, cumulative_metrics);
 		metrics->SetMetric<MetricQueryCPUTime>(cumulative_metrics.time);
