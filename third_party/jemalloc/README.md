@@ -73,7 +73,8 @@ char JE_MALLOC_CONF_BUFFER[JE_MALLOC_CONF_BUFFER_SIZE];
 `jemalloc.c` sets DuckDB's conf on jemalloc's own init path, so it holds whichever allocation initialises jemalloc
 first (a host that routes C++ `new` to jemalloc may allocate in a static initialiser before any constructor runs; a
 constructor priority cannot order it against the host's own priority-101 initialisers). Add this function just above
-`malloc_init_hard_a0_locked`. It must not allocate, since it runs under `init_lock`:
+`malloc_init_hard_a0_locked`. It runs under `init_lock`, so it must not call into jemalloc (no `duckdb_je_*`, no
+`operator new`); libc calls are fine, since jemalloc is prefixed:
 ```c++
 static void
 duckdb_malloc_conf_init(void) {
