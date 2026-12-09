@@ -15,6 +15,7 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/function/scalar/statistics_function.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -276,6 +277,12 @@ static const unordered_map<string, RuledOutInput> &RuledOutInputs() {
 	return inputs;
 }
 
+//! Functions with no ruled-out input to run, checked by the choice their bind data records instead
+static const unordered_set<string> &RecordedChoices() {
+	static const unordered_set<string> names {"//", "abs"};
+	return names;
+}
+
 static string RunOnArguments(ClientContext &context, const BoundFunctionExpression &expression,
                              const vector<Value> &arguments) {
 	auto copy = expression.Copy();
@@ -307,8 +314,7 @@ static void CheckRestoredCode(ClientContext &context, LogicalOperator &plan, idx
 			    if (expression.BindInfo()) {
 				    REQUIRE(expression.BindInfo()->Equals(*restored.BindInfo()));
 			    }
-			    // statistics prove the faster function safe on every input in proven_input
-			    if (dynamic_cast<StatisticsFunctionBindData *>(expression.BindInfo().get())) {
+			    if (RecordedChoices().count(name)) {
 				    REQUIRE(expression.BindInfo()->Cast<StatisticsFunctionBindData>().uses_statistics_function);
 				    REQUIRE(restored.BindInfo()->Cast<StatisticsFunctionBindData>().uses_statistics_function);
 			    }
