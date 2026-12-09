@@ -5,6 +5,7 @@
 #include "duckdb/common/vector_operations/ternary_executor.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
+#include "duckdb/function/scalar/statistics_function.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "utf8proc.hpp"
@@ -418,13 +419,18 @@ unique_ptr<BaseStatistics> SubstringStatsFromSharedPrefix(FunctionStatisticsInpu
 	return result;
 }
 
+scalar_function_t GetASCIISubstringFunction(const BoundScalarFunction &function) {
+	return SubstringFunctionASCII;
+}
+
+using ASCIISubstringFunction = StatisticsFunction<GetASCIISubstringFunction>;
+
 unique_ptr<BaseStatistics> SubstringPropagateStats(ClientContext &context, FunctionStatisticsInput &input) {
 	auto &child_stats = input.child_stats;
-	auto &expr = input.expr;
 	// can only propagate stats if the children have stats
 	// we only care about the stats of the first child (i.e. the string)
 	if (!StringStats::CanContainUnicode(child_stats[0])) {
-		expr.FunctionMutable().SetFunctionCallback(SubstringFunctionASCII);
+		ASCIISubstringFunction::Use(input);
 	}
 	return SubstringStatsFromSharedPrefix(input);
 }
@@ -433,7 +439,7 @@ unique_ptr<BaseStatistics> SubstringGraphemePropagateStats(ClientContext &contex
 	auto &child_stats = input.child_stats;
 	auto &expr = input.expr;
 	if (!StringStats::CanContainUnicode(child_stats[0])) {
-		expr.FunctionMutable().SetFunctionCallback(SubstringFunctionASCII);
+		ASCIISubstringFunction::Use(input);
 	}
 	if (!StringStats::HasMaxStringLength(input.child_stats[0])) {
 		return nullptr;
@@ -455,11 +461,13 @@ ScalarFunctionSet SubstringFun::GetFunctions() {
 	    .AddParameter("string", LogicalType::VARCHAR)
 	    .AddParameter("start", LogicalType::BIGINT)
 	    .AddParameter("length", LogicalType::BIGINT);
+	ASCIISubstringFunction::Register<SubstringBind>(three_arg);
 	substr.AddFunction(three_arg);
 
 	ScalarFunction two_arg({}, LogicalType::VARCHAR, SubstringFunction<SubstringUnicodeOp>, SubstringBind,
 	                       SubstringPropagateStats);
 	two_arg.GetSignature().AddParameter("string", LogicalType::VARCHAR).AddParameter("start", LogicalType::BIGINT);
+	ASCIISubstringFunction::Register<SubstringBind>(two_arg);
 	substr.AddFunction(two_arg);
 
 	// throws if the offset or length are out of the supported range
@@ -476,11 +484,13 @@ ScalarFunctionSet SubstringGraphemeFun::GetFunctions() {
 	    .AddParameter("string", LogicalType::VARCHAR)
 	    .AddParameter("start", LogicalType::BIGINT)
 	    .AddParameter("length", LogicalType::BIGINT);
+	ASCIISubstringFunction::Register<SubstringBind>(three_arg);
 	substr_grapheme.AddFunction(three_arg);
 
 	ScalarFunction two_arg({}, LogicalType::VARCHAR, SubstringFunction<SubstringGraphemeOp>, SubstringBind,
 	                       SubstringGraphemePropagateStats);
 	two_arg.GetSignature().AddParameter("string", LogicalType::VARCHAR).AddParameter("start", LogicalType::BIGINT);
+	ASCIISubstringFunction::Register<SubstringBind>(two_arg);
 	substr_grapheme.AddFunction(two_arg);
 
 	// throws if the offset or length are out of the supported range

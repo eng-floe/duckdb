@@ -9,6 +9,7 @@
 #include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
+#include "duckdb/function/scalar/statistics_function.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "utf8proc.hpp"
@@ -63,6 +64,12 @@ struct BitStringLenOperator {
 	}
 };
 
+scalar_function_t GetASCIILengthFunction(const BoundScalarFunction &function) {
+	return ScalarFunction::UnaryFunction<string_t, int64_t, StrLenOperator>;
+}
+
+using ASCIILengthFunction = StatisticsFunction<GetASCIILengthFunction>;
+
 template <bool COUNTS_CODEPOINTS>
 unique_ptr<BaseStatistics> LengthPropagateStats(ClientContext &context, FunctionStatisticsInput &input) {
 	auto &child_stats = input.child_stats;
@@ -70,7 +77,7 @@ unique_ptr<BaseStatistics> LengthPropagateStats(ClientContext &context, Function
 	D_ASSERT(child_stats.size() == 1);
 	const bool can_contain_unicode = StringStats::CanContainUnicode(child_stats[0]);
 	if (!can_contain_unicode) {
-		expr.FunctionMutable().SetFunctionCallback(ScalarFunction::UnaryFunction<string_t, int64_t, StrLenOperator>);
+		ASCIILengthFunction::Use(input);
 	}
 	if (!StringStats::HasMaxStringLength(child_stats[0])) {
 		return nullptr;
@@ -289,6 +296,7 @@ ScalarFunctionSet LengthFun::GetFunctions() {
 	                          ScalarFunction::UnaryFunction<string_t, int64_t, StringLengthOperator>, nullptr,
 	                          LengthPropagateStats<true>);
 	string_fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
+	ASCIILengthFunction::Register(string_fun);
 	length.AddFunction(string_fun);
 
 	ScalarFunction bit_fun({}, LogicalType::BIGINT,
@@ -309,6 +317,7 @@ ScalarFunctionSet LengthGraphemeFun::GetFunctions() {
 	ScalarFunction fun({}, LogicalType::BIGINT, ScalarFunction::UnaryFunction<string_t, int64_t, GraphemeCountOperator>,
 	                   nullptr, LengthPropagateStats<false>);
 	fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
+	ASCIILengthFunction::Register(fun);
 	length_grapheme.AddFunction(fun);
 	return (length_grapheme);
 }

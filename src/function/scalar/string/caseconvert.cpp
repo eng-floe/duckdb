@@ -1,5 +1,6 @@
 #include "duckdb/function/scalar/string_functions.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
+#include "duckdb/function/scalar/statistics_function.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -130,13 +131,21 @@ static void CaseConvertFunctionASCII(DataChunk &args, ExpressionState &state, Ve
 }
 
 template <bool IS_UPPER>
+static scalar_function_t GetASCIICaseConvertFunction(const BoundScalarFunction &function) {
+	return CaseConvertFunctionASCII<IS_UPPER>;
+}
+
+template <bool IS_UPPER>
+using ASCIICaseConvertFunction = StatisticsFunction<GetASCIICaseConvertFunction<IS_UPPER>>;
+
+template <bool IS_UPPER>
 static unique_ptr<BaseStatistics> CaseConvertPropagateStats(ClientContext &context, FunctionStatisticsInput &input) {
 	auto &child_stats = input.child_stats;
 	auto &expr = input.expr;
 	D_ASSERT(child_stats.size() == 1);
 	// can only propagate stats if the children have stats
 	if (!StringStats::CanContainUnicode(child_stats[0])) {
-		expr.FunctionMutable().SetFunctionCallback(CaseConvertFunctionASCII<IS_UPPER>);
+		ASCIICaseConvertFunction<IS_UPPER>::Use(input);
 	}
 	// case conversion is not order- or length-preserving, but it never turns a valid string into NULL
 	auto result = StringStats::CreateUnknown(expr.GetReturnType());
@@ -178,6 +187,7 @@ ScalarFunction LowerFun::GetFunction() {
 	ScalarFunction fun("lower", {}, LogicalType::VARCHAR, CaseConvertFunction<false>, nullptr,
 	                   CaseConvertPropagateStats<false>);
 	fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
+	ASCIICaseConvertFunction<false>::Register(fun);
 	return fun;
 }
 
@@ -185,6 +195,7 @@ ScalarFunction UpperFun::GetFunction() {
 	ScalarFunction fun("upper", {}, LogicalType::VARCHAR, CaseConvertFunction<true>, nullptr,
 	                   CaseConvertPropagateStats<true>);
 	fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
+	ASCIICaseConvertFunction<true>::Register(fun);
 	return fun;
 }
 
