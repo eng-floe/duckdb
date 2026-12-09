@@ -186,11 +186,11 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 		// Keep expressions owned by InClauseRewriter in the logical plan so they can become hash joins.
 		// Also skip throwing IN expressions: scan pushdown loses short-circuit evaluation semantics.
 		if (expr.GetExpressionType() == ExpressionType::COMPARE_IN &&
-		    (expr.CanThrow() || InClauseRewriter::HasRewritableInClause(expr))) {
+		    (!CanPushDown(expr) || InClauseRewriter::HasRewritableInClause(expr))) {
 			continue;
 		}
 		// Allow pushing down filters that can throw only if there is a single expression
-		if (expr.CanThrow() && filters.size() > 1) {
+		if (!CanPushDown(expr) && filters.size() > 1) {
 			continue;
 		}
 		pushdown_result = combiner.TryPushdownGenericExpression(get, expr);

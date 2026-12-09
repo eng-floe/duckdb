@@ -35,6 +35,8 @@ public:
 	//! guaranteed not to remove any rows. A barred expression must never be evaluated on rows that an operator below
 	//! it filters out.
 	static bool BarrierCanPassThrough(LogicalOperatorType type);
+	//! Whether a filter may move: not when it can throw, unless allow_throwing_filter_pushdown is set
+	bool CanPushDown(const Expression &filter) const;
 
 	struct Filter {
 		unordered_set<TableIndex> bindings;

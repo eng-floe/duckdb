@@ -2,6 +2,7 @@
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
+#include "duckdb/floe/floe_filter_pushdown.hpp"
 #include "duckdb/floe/floe_selectivity.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -79,6 +80,10 @@ void FilterPushdown::CheckMarkToSemi(LogicalOperator &op, const unordered_set<Ta
 FilterPushdown::FilterPushdown(Optimizer &optimizer, bool convert_mark_joins, ProjectionMode projection_mode)
     : optimizer(optimizer), combiner(optimizer.context), convert_mark_joins(convert_mark_joins),
       projection_mode(projection_mode) {
+}
+
+bool FilterPushdown::CanPushDown(const Expression &filter) const {
+	return floe_pushdown::CanPushDown(optimizer.context, filter);
 }
 
 bool FilterPushdown::BarrierCanPassThrough(LogicalOperatorType type) {
