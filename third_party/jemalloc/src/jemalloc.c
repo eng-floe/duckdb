@@ -1859,9 +1859,8 @@ malloc_init_hard_needed(void) {
 
 /*
  * DuckDB's conf. Set on jemalloc's own init path, under init_lock and before malloc_conf_init() reads the conf sources,
- * so it holds whichever allocation initialises jemalloc first: a host that routes C++ new to jemalloc can allocate in a
- * static initialiser before any constructor runs. Allocates nothing (init_lock is held): malloc_ncpus() reads the
- * affinity mask, duckdb_malloc_ncpus() calls std::thread::hardware_concurrency(), malloc_snprintf() is jemalloc's own.
+ * so it holds whichever allocation initialises jemalloc first. Must not call into jemalloc (no duckdb_je_*, no operator
+ * new); libc calls are fine, since jemalloc is prefixed and libc's malloc stays glibc's.
  */
 static void
 duckdb_malloc_conf_init(void) {
