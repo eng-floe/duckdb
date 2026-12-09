@@ -137,6 +137,8 @@ static void CastFunctionSerialize(Serializer &serializer, const optional_ptr<Fun
 	auto &bind_data = bind_data_p->Cast<CastFunctionData>();
 	serializer.WriteProperty(100, "try_cast", bind_data.try_cast);
 	serializer.WriteProperty(101, "is_default_cast", bind_data.is_default_cast);
+	serializer.WritePropertyWithDefault(102, "uses_statistics_function", bind_data.bound_cast.UsesStatisticsFunction(),
+	                                    false);
 }
 
 static unique_ptr<FunctionData> CastFunctionDeserialize(Deserializer &deserializer, BoundScalarFunction &function) {
@@ -153,7 +155,12 @@ static unique_ptr<FunctionData> CastFunctionDeserialize(Deserializer &deserializ
 	}
 	function.SetStability(bound_cast.GetStability());
 	SetCastNullHandling(function, target_type);
-	return make_uniq<CastFunctionData>(source_type, target_type, std::move(bound_cast), try_cast, is_default_cast);
+	auto result =
+	    make_uniq<CastFunctionData>(source_type, target_type, std::move(bound_cast), try_cast, is_default_cast);
+	if (deserializer.ReadPropertyWithExplicitDefault<bool>(102, "uses_statistics_function", false)) {
+		result->bound_cast.UseStatisticsFunction();
+	}
+	return std::move(result);
 }
 
 ScalarFunction CastFun::GetFunction() {

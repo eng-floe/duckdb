@@ -33,6 +33,11 @@ CastStatisticsInput::CastStatisticsInput(BoundCastInfo &bound_cast_p, const Logi
 
 void CastStatisticsInput::SetFunction(cast_function_t new_function) {
 	bound_cast.function = new_function;
+	bound_cast.uses_statistics_function = false;
+}
+
+void CastStatisticsInput::UseStatisticsFunction() {
+	bound_cast.UseStatisticsFunction();
 }
 
 BoundCastInfo::BoundCastInfo(cast_function_t function_p, unique_ptr<BoundCastData> cast_data_p,
@@ -43,6 +48,8 @@ BoundCastInfo::BoundCastInfo(cast_function_t function_p, unique_ptr<BoundCastDat
 BoundCastInfo BoundCastInfo::Copy() const {
 	auto result = BoundCastInfo(function, cast_data ? cast_data->Copy() : nullptr, init_local_state);
 	result.statistics = statistics;
+	result.statistics_function = statistics_function;
+	result.uses_statistics_function = uses_statistics_function;
 	result.stability = stability;
 	return result;
 }
