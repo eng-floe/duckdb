@@ -15,6 +15,7 @@
 #include "duckdb/common/operator/subtract.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/function/scalar/statistics_function.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/types/interval.hpp"
@@ -206,6 +207,14 @@ struct DecimalArithmeticBindData : public FunctionData {
 	bool check_overflow;
 };
 
+template <class OP>
+scalar_function_t GetIntegerFunction(const BoundScalarFunction &function) {
+	return GetScalarIntegerFunction<OP>(function.GetReturnType().InternalType());
+}
+
+template <class OP>
+using IntegerFunction = StatisticsFunction<GetIntegerFunction<OP>>;
+
 template <class OP, class PROPAGATE, class BASEOP>
 unique_ptr<BaseStatistics> PropagateNumericStats(ClientContext &context, FunctionStatisticsInput &input) {
 	auto &child_stats = input.child_stats;
@@ -267,12 +276,16 @@ unique_ptr<BaseStatistics> PropagateNumericStats(ClientContext &context, Functio
 		new_max = Value(expr.GetReturnType());
 	} else {
 		// no potential overflow: replace with non-overflowing operator
-		if (input.bind_data) {
-			auto &bind_data = input.bind_data->Cast<DecimalArithmeticBindData>();
-			bind_data.check_overflow = false;
+		if (expr.GetReturnType().id() == LogicalTypeId::DECIMAL) {
+			if (input.bind_data) {
+				auto &bind_data = input.bind_data->Cast<DecimalArithmeticBindData>();
+				bind_data.check_overflow = false;
+			}
+			expr.FunctionMutable().SetFunctionCallback(
+			    GetScalarIntegerFunction<BASEOP>(expr.GetReturnType().InternalType()));
+		} else {
+			IntegerFunction<BASEOP>::Use(input);
 		}
-		expr.FunctionMutable().SetFunctionCallback(
-		    GetScalarIntegerFunction<BASEOP>(expr.GetReturnType().InternalType()));
 		expr.FunctionMutable().SetErrorMode(FunctionErrors::CANNOT_ERROR);
 	}
 	auto result = NumericStats::CreateEmpty(expr.GetReturnType());
@@ -516,6 +529,7 @@ ScalarFunction AddFunction::GetFunction(const LogicalType &left_type, const Logi
 			                        PropagateNumericStats<TryAddOperator, AddPropagateStatistics, AddOperator>);
 			function.SetFallible();
 			function.SetArgProperties({inc, inc});
+			IntegerFunction<AddOperator>::Register(function);
 			return function;
 		} else if (left_type.IsFloating()) {
 			ScalarFunction function("+", {left_type, right_type}, left_type,
@@ -902,6 +916,7 @@ ScalarFunction SubtractFunction::GetFunction(const LogicalType &left_type, const
 			    PropagateNumericStats<TrySubtractOperator, SubtractPropagateStatistics, SubtractOperator>);
 			function.SetFallible();
 			function.SetArgProperties({ArgProperties().StrictlyIncreasing(), ArgProperties().StrictlyDecreasing()});
+			IntegerFunction<SubtractOperator>::Register(function);
 			return function;
 
 		} else if (left_type.IsFloating()) {
@@ -1216,9 +1231,11 @@ ScalarFunctionSet OperatorMultiplyFun::GetFunctions() {
 			    DeserializeDecimalArithmetic<MultiplyOperator, DecimalMultiplyOverflowCheck>);
 			multiply.AddFunction(function);
 		} else if (TypeIsIntegral(type.InternalType())) {
-			multiply.AddFunction(ScalarFunction(
+			ScalarFunction function(
 			    {type, type}, type, GetScalarIntegerFunction<MultiplyOperatorOverflowCheck>(type.InternalType()),
-			    nullptr, PropagateNumericStats<TryMultiplyOperator, MultiplyPropagateStatistics, MultiplyOperator>));
+			    nullptr, PropagateNumericStats<TryMultiplyOperator, MultiplyPropagateStatistics, MultiplyOperator>);
+			IntegerFunction<MultiplyOperator>::Register(function);
+			multiply.AddFunction(function);
 		} else if (type.IsFloating()) {
 			multiply.AddFunction(ScalarFunction({type, type}, type,
 			                                    GetScalarBinaryFunction<MultiplyOperator>(type.InternalType()), nullptr,
@@ -1419,6 +1436,17 @@ unique_ptr<FunctionData> BindDivisionByZero(BindScalarFunctionInput &input) {
 	return nullptr;
 }
 
+//! Restores what BindDivisionByZero chose, or the division statistics proved needs no check
+unique_ptr<FunctionData> DeserializeIntegerDivide(Deserializer &deserializer, BoundScalarFunction &function) {
+	auto result = IntegerFunction<DivideOperator>::Restore(deserializer, function);
+	if (!result->uses_statistics_function) {
+		auto null_on_zero = !Settings::Get<ErrorOnDivisionByZeroSetting>(deserializer.Get<ClientContext &>());
+		function.SetFunctionCallback(
+		    GetBinaryFunctionZeroCheck<DivideOperator>(function.GetReturnType().InternalType(), null_on_zero));
+	}
+	return std::move(result);
+}
+
 unique_ptr<FunctionData> BindIntervalDivide(BindScalarFunctionInput &input) {
 	auto &context = input.GetClientContext();
 	auto &bound_function = input.GetBoundFunction();
@@ -1521,8 +1549,11 @@ ScalarFunctionSet OperatorIntegerDivideFun::GetFunctions() {
 		if (type.id() == LogicalTypeId::DECIMAL) {
 			continue;
 		} else if (TypeIsIntegral(type.InternalType())) {
-			full_divide.AddFunction(ScalarFunction({type, type}, type, nullptr, BindDivisionByZero<DivideOperator>,
-			                                       PropagateIntegerDivideStats));
+			ScalarFunction function({type, type}, type, nullptr, BindDivisionByZero<DivideOperator>,
+			                        PropagateIntegerDivideStats);
+			IntegerFunction<DivideOperator>::Register<BindDivisionByZero<DivideOperator>>(function);
+			function.SetDeserializeCallback(DeserializeIntegerDivide);
+			full_divide.AddFunction(function);
 		} else {
 			full_divide.AddFunction(ScalarFunction({type, type}, type, nullptr, BindDivisionByZero<DivideOperator>));
 		}

@@ -9,6 +9,7 @@
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "core_functions/scalar/math_functions.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/scalar/statistics_function.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -118,6 +119,12 @@ ScalarFunctionSet NextAfterFun::GetFunctions() {
 //===--------------------------------------------------------------------===//
 // abs
 //===--------------------------------------------------------------------===//
+static scalar_function_t GetAbsFunction(const BoundScalarFunction &function) {
+	return ScalarFunction::GetScalarUnaryFunction<AbsOperator>(function.GetReturnType());
+}
+
+using AbsFunction = StatisticsFunction<GetAbsFunction>;
+
 static unique_ptr<BaseStatistics> PropagateAbsStats(ClientContext &context, FunctionStatisticsInput &input) {
 	auto &child_stats = input.child_stats;
 	auto &expr = input.expr;
@@ -212,8 +219,7 @@ static unique_ptr<BaseStatistics> PropagateAbsStats(ClientContext &context, Func
 			break;
 		}
 		}
-		expr.FunctionMutable().SetFunctionCallback(
-		    ScalarFunction::GetScalarUnaryFunction<AbsOperator>(expr.GetReturnType()));
+		AbsFunction::Use(input);
 	}
 	auto stats = NumericStats::CreateEmpty(expr.GetReturnType());
 	NumericStats::SetMin(stats, new_min);
@@ -262,6 +268,7 @@ ScalarFunctionSet AbsOperatorFun::GetFunctions() {
 			auto function = NameXArgument(
 			    ScalarFunction({}, type, ScalarFunction::GetScalarUnaryFunction<TryAbsOperator>(type)), type);
 			function.SetStatisticsCallback(PropagateAbsStats);
+			AbsFunction::Register(function);
 			abs.AddFunction(function);
 			break;
 		}

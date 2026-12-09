@@ -15,6 +15,8 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/common/unordered_set.hpp"
+#include "duckdb/function/scalar/statistics_function.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
@@ -23,6 +25,7 @@
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
@@ -260,7 +263,41 @@ TEST_CASE("Compressed materialization functions retain their identity across cop
 	connection.Rollback();
 }
 
-static void CheckRestoredCode(ClientContext &context, LogicalOperator &plan, idx_t &checked) {
+//! Leading arguments the statistics ruled out, on which only the code the statistics chose gives the result
+struct RuledOutInput {
+	vector<Value> arguments;
+	string result;
+};
+
+static const unordered_map<string, RuledOutInput> &RuledOutInputs() {
+	static const unordered_map<string, RuledOutInput> inputs {
+	    {"+", {{Value::UINTEGER(NumericLimits<uint32_t>::Maximum()), Value::UINTEGER(1)}, "0"}},
+	    {"-", {{Value::UINTEGER(0), Value::UINTEGER(1)}, "4294967295"}},
+	    {"*", {{Value::UINTEGER(1U << 31), Value::UINTEGER(2)}, "0"}}};
+	return inputs;
+}
+
+//! Functions with no ruled-out input to run, checked by the choice their bind data records instead
+static const unordered_set<string> &RecordedChoices() {
+	static const unordered_set<string> names {"//", "abs"};
+	return names;
+}
+
+static string RunOnArguments(ClientContext &context, const BoundFunctionExpression &expression,
+                             const vector<Value> &arguments) {
+	auto copy = expression.Copy();
+	auto &children = copy->Cast<BoundFunctionExpression>().GetChildrenMutable();
+	for (idx_t i = 0; i < arguments.size(); i++) {
+		children[i] = make_uniq<BoundConstantExpression>(arguments[i]);
+	}
+	Value result;
+	if (!ExpressionExecutor::TryEvaluateScalar(context, *copy, result)) {
+		return "error";
+	}
+	return result.ToString();
+}
+
+static void CheckRestoredCode(ClientContext &context, LogicalOperator &plan, idx_t &checked, idx_t &ran) {
 	LogicalOperatorVisitor::EnumerateExpressions(plan, [&](unique_ptr<Expression> *root) {
 		ExpressionIterator::VisitExpression<BoundFunctionExpression>(
 		    **root, [&](const BoundFunctionExpression &expression) {
@@ -277,11 +314,20 @@ static void CheckRestoredCode(ClientContext &context, LogicalOperator &plan, idx
 			    if (expression.BindInfo()) {
 				    REQUIRE(expression.BindInfo()->Equals(*restored.BindInfo()));
 			    }
+			    if (RecordedChoices().count(name)) {
+				    REQUIRE(expression.BindInfo()->Cast<StatisticsFunctionBindData>().uses_statistics_function);
+				    REQUIRE(restored.BindInfo()->Cast<StatisticsFunctionBindData>().uses_statistics_function);
+			    }
 			    checked++;
+			    auto entry = RuledOutInputs().find(name);
+			    if (entry != RuledOutInputs().end()) {
+				    REQUIRE(RunOnArguments(context, restored, entry->second.arguments) == entry->second.result);
+				    ran++;
+			    }
 		    });
 	});
 	for (auto &child : plan.children) {
-		CheckRestoredCode(context, *child, checked);
+		CheckRestoredCode(context, *child, checked, ran);
 	}
 }
 
@@ -294,11 +340,14 @@ TEST_CASE("Functions run the code statistics chose after serialization", "[seria
 	                     "i::VARCHAR s FROM range(100) r(i)"));
 	connection.BeginTransaction();
 	idx_t checked = 0;
-	for (const auto &sql : {"SELECT repeat(s, 3) FROM proven_input"}) {
+	idx_t ran = 0;
+	for (const auto &sql :
+	     {"SELECT repeat(s, 3) FROM proven_input", "SELECT u + v, v - u, u * v, i // j, abs(i) FROM proven_input"}) {
 		auto plan = PlanAndOptimize(connection, sql);
-		CheckRestoredCode(*connection.context, *plan, checked);
+		CheckRestoredCode(*connection.context, *plan, checked, ran);
 	}
-	REQUIRE(checked == 1);
+	REQUIRE(checked == 6);
+	REQUIRE(ran == 3);
 	connection.Rollback();
 }
 
