@@ -1857,6 +1857,37 @@ malloc_init_hard_needed(void) {
 	return true;
 }
 
+/*
+ * DuckDB's conf. Set on jemalloc's own init path, under init_lock and before malloc_conf_init() reads the conf sources,
+ * so it holds whichever allocation initialises jemalloc first: a host that routes C++ new to jemalloc can allocate in a
+ * static initialiser before any constructor runs. Allocates nothing (init_lock is held): malloc_ncpus() reads the
+ * affinity mask, duckdb_malloc_ncpus() calls std::thread::hardware_concurrency(), malloc_snprintf() is jemalloc's own.
+ */
+static void
+duckdb_malloc_conf_init(void) {
+	unsigned long long cpu_count = malloc_ncpus();
+	if (cpu_count == 0) {
+		cpu_count = duckdb_malloc_ncpus();
+	}
+	unsigned long long narenas = cpu_count;
+	if (narenas == 0) {
+	    narenas = 1;
+	}
+	unsigned long long bgt_count = cpu_count / 16;
+	if (bgt_count == 0) {
+		bgt_count = 1;
+	}
+	// decay is in ms. muzzy_decay_ms is 0 (jemalloc's default), so purged pages go back with MADV_DONTNEED, never
+	// MADV_FREE: x86 kernels without f7491d7c81db discard MADV_FREE'd huge pages written again (CVE-2026-97945)
+	unsigned long long decay = DUCKDB_JEMALLOC_DECAY * 1000;
+#ifdef DEBUG
+	malloc_snprintf(JE_MALLOC_CONF_BUFFER, JE_MALLOC_CONF_BUFFER_SIZE, "junk:true,oversize_threshold:268435456,dirty_decay_ms:%llu,muzzy_decay_ms:0,narenas:%llu,max_background_threads:%llu", decay, narenas, bgt_count);
+#else
+	malloc_snprintf(JE_MALLOC_CONF_BUFFER, JE_MALLOC_CONF_BUFFER_SIZE, "oversize_threshold:268435456,dirty_decay_ms:%llu,muzzy_decay_ms:0,narenas:%llu,max_background_threads:%llu", decay, narenas, bgt_count);
+#endif
+	je_malloc_conf = JE_MALLOC_CONF_BUFFER;
+}
+
 static bool
 malloc_init_hard_a0_locked(void) {
 	malloc_initializer = INITIALIZER;
@@ -1886,6 +1917,7 @@ malloc_init_hard_a0_locked(void) {
 	}
 	char readlink_buf[PATH_MAX + 1];
 	readlink_buf[0] = '\0';
+	duckdb_malloc_conf_init();
 	malloc_conf_init(&sc_data, bin_shard_sizes, readlink_buf);
 	san_init(opt_lg_san_uaf_align);
 	sz_boot(&sc_data, opt_cache_oblivious);
@@ -4273,27 +4305,6 @@ label_done:
 JEMALLOC_ATTR(constructor)
 static void
 jemalloc_constructor(void) {
-	unsigned long long cpu_count = malloc_ncpus();
-	if (cpu_count == 0) {
-		cpu_count = duckdb_malloc_ncpus();
-	}
-	unsigned long long narenas = cpu_count;
-	if (narenas == 0) {
-	    narenas = 1;
-	}
-	unsigned long long bgt_count = cpu_count / 16;
-	if (bgt_count == 0) {
-		bgt_count = 1;
-	}
-	// decay is in ms. muzzy_decay_ms is 0 (jemalloc's default), so purged pages go back with MADV_DONTNEED, never
-	// MADV_FREE: x86 kernels without f7491d7c81db discard MADV_FREE'd huge pages written again (CVE-2026-97945)
-	unsigned long long decay = DUCKDB_JEMALLOC_DECAY * 1000;
-#ifdef DEBUG
-	snprintf(JE_MALLOC_CONF_BUFFER, JE_MALLOC_CONF_BUFFER_SIZE, "junk:true,oversize_threshold:268435456,dirty_decay_ms:%llu,muzzy_decay_ms:0,narenas:%llu,max_background_threads:%llu", decay, narenas, bgt_count);
-#else
-	snprintf(JE_MALLOC_CONF_BUFFER, JE_MALLOC_CONF_BUFFER_SIZE, "oversize_threshold:268435456,dirty_decay_ms:%llu,muzzy_decay_ms:0,narenas:%llu,max_background_threads:%llu", decay, narenas, bgt_count);
-#endif
-	je_malloc_conf = JE_MALLOC_CONF_BUFFER;
 	malloc_init();
 }
 #endif
