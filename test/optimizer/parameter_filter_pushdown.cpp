@@ -4,10 +4,10 @@
 
 using namespace duckdb;
 
-// Floe plans a statement with $n parameters once and binds each execution's values to the plan it ships, without binding
-// the statement again. Filter pushdown into a scan that takes plain filters keeps a parameter in the scan's filter, which
-// reads its value when the scan runs: the plan holds for every value, so the parameter keeps its type. Only complex
-// filter pushdown, which plans by the value, invalidates it.
+// Floe plans a statement with $n parameters once and binds each execution's values to the plan it ships, without
+// binding the statement again. Filter pushdown into a scan that takes plain filters keeps a parameter in the scan's
+// filter, which reads its value when the scan runs: the plan holds for every value, so the parameter keeps its type.
+// Only complex filter pushdown, which plans by the value, invalidates it.
 TEST_CASE("A parameter in a filter pushed into a scan keeps its type", "[optimizer]") {
 	DuckDB db(nullptr);
 	Connection con(db);
