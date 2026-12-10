@@ -2305,6 +2305,20 @@ struct ProduceArrowStringViewSetting {
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 };
 
+struct ProfileOperatorParamsSetting {
+	using RETURN_TYPE = bool;
+	static constexpr const char *Name = "profile_operator_params";
+	static constexpr const char *Description =
+	    "Whether the profile renders each operator's parameters as the plan is built and as each thread first runs it. "
+	    "When off, only EXPLAIN ANALYZE renders them, once, as it finalizes its profile.";
+	static constexpr const char *InputType = "BOOLEAN";
+	static constexpr bool IsDebug = false;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "true";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::LOCAL_DEFAULT;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+};
+
 struct ProfilingCoverageSetting {
 	using RETURN_TYPE = string;
 	static constexpr const char *Name = "profiling_coverage";

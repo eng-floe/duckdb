@@ -11,6 +11,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/parallel/executor_task.hpp"
 #include "duckdb/parallel/meta_pipeline.hpp"
 #include "duckdb/parallel/pipeline_complete_event.hpp"
 #include "duckdb/parallel/pipeline_event.hpp"
@@ -426,35 +427,41 @@ void Executor::WaitForTask() {
 #endif
 }
 
-void Executor::RescheduleTask(shared_ptr<Task> &task_p) {
-	// This function will spin lock until the task provided is added to the to_be_rescheduled_tasks
-	while (true) {
-		lock_guard<mutex> l(executor_lock);
-		if (cancelled) {
-			return;
-		}
-		auto entry = to_be_rescheduled_tasks.find(*task_p);
-		if (entry != to_be_rescheduled_tasks.end()) {
-			auto &scheduler = TaskScheduler::GetScheduler(context);
-			to_be_rescheduled_tasks.erase(*task_p);
-			scheduler.ScheduleTask(GetToken(), task_p);
-			SignalTaskRescheduled(l);
-			break;
-		}
-	}
-}
-
-void Executor::AddToBeRescheduled(shared_ptr<Task> &task_p) {
+void Executor::RescheduleTask(ExecutorTask &task) {
 	lock_guard<mutex> l(executor_lock);
 	if (cancelled) {
 		return;
 	}
-	if (to_be_rescheduled_tasks.find(*task_p) != to_be_rescheduled_tasks.end()) {
+	auto entry = to_be_rescheduled_tasks.find(task);
+	if (entry == to_be_rescheduled_tasks.end()) {
+		// not parked yet: its next Deschedule schedules it again
+		task.woken_early = true;
 		return;
 	}
-	// Save the reference before move — evaluation order of operator[] key and assignment value is unspecified pre-C++17
-	auto &task_ref = *task_p;
-	to_be_rescheduled_tasks[task_ref] = std::move(task_p);
+	auto &scheduler = TaskScheduler::GetScheduler(context);
+	auto task_p = std::move(entry->second);
+	to_be_rescheduled_tasks.erase(entry);
+	scheduler.ScheduleTask(GetToken(), std::move(task_p));
+	SignalTaskRescheduled(l);
+}
+
+void Executor::AddToBeRescheduled(ExecutorTask &task) {
+	lock_guard<mutex> l(executor_lock);
+	if (cancelled) {
+		return;
+	}
+	if (to_be_rescheduled_tasks.find(task) != to_be_rescheduled_tasks.end()) {
+		return;
+	}
+	if (task.woken_early) {
+		// cleared only once the task is queued, so a retried Deschedule keeps the wake
+		auto &scheduler = TaskScheduler::GetScheduler(context);
+		scheduler.ScheduleTask(GetToken(), task.shared_from_this());
+		task.woken_early = false;
+		SignalTaskRescheduled(l);
+		return;
+	}
+	to_be_rescheduled_tasks[task] = task.shared_from_this();
 	// Only a result-sink park needs the consumer, so only a store that can park wakes it
 	if (ResultStoreCanPark()) {
 		task_reschedule.notify_all();
