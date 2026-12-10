@@ -149,9 +149,15 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 	const bool requires_partial_pushdown = !get.children.empty() && get.function.supports_pushdown_type;
 	// WITH ORDINALITY numbers the rows the function emits, so pushing a filter into the function would renumber the
 	// surviving rows rather than report their original positions
-	if (get.table_filters.HasFilters() || !get.function.filter_pushdown || requires_partial_pushdown ||
-	    assigns_ordinality) {
-		// these filters cannot be pushed into the scan: push a LogicalFilter on top
+	// A scan always taking its accepted filters may hold filters over several columns that are not also above it:
+	// regenerating its filters would drop them
+	const bool has_filters = get.table_filters.HasFilters() ||
+	                         (get.function.always_push_accepted_filters && get.table_filters.HasMultiColumnFilters());
+	if (has_filters || !get.function.filter_pushdown || requires_partial_pushdown || assigns_ordinality) {
+		if (get.function.filter_pushdown && !requires_partial_pushdown && !assigns_ordinality) {
+			PushAcceptedFilters(get);
+		}
+		// the scan takes no more than PushAcceptedFilters gives it: push a LogicalFilter on top
 		restore_barrier_filters();
 		return FinishPushdown(std::move(op));
 	}
@@ -201,6 +207,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 		}
 	}
 
+	PushAcceptedFilters(get);
 	PushdownBarrierFilters(get, barrier_filters);
 	restore_barrier_filters();
 
