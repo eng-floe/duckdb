@@ -24,7 +24,7 @@ static unique_ptr<BaseStatistics> PropagateNumericCastStatistics(CastStatisticsI
 	input.SetFunction(&VectorCastHelpers::TryCastLoop<SRC, DST, duckdb::NumericTryCast>);
 	auto result = CastStatistics::TryPropagate(input.child_stats, input.source_type, input.target_type);
 	if (result) {
-		input.SetFunction(&VectorCastHelpers::TemplatedCastLoop<SRC, DST, UncheckedNumericCast>);
+		input.UseStatisticsFunction();
 	}
 	return result;
 }
@@ -37,6 +37,7 @@ static BoundCastInfo GetNumericCast() {
 	if constexpr (std::is_integral<SRC>::value && std::is_integral<DST>::value && !std::is_same<SRC, bool>::value &&
 	              !std::is_same<DST, bool>::value) {
 		result.SetStatisticsCallback(PropagateNumericCastStatistics<SRC, DST>);
+		result.SetStatisticsFunction(&VectorCastHelpers::TemplatedCastLoop<SRC, DST, UncheckedNumericCast>);
 	}
 #endif
 	return result;

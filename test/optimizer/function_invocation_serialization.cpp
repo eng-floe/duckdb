@@ -15,6 +15,8 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/common/unordered_set.hpp"
+#include "duckdb/function/scalar/statistics_function.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
@@ -23,6 +25,7 @@
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
@@ -257,6 +260,103 @@ TEST_CASE("Compressed materialization functions retain their identity across cop
 	for (auto found : seen) {
 		REQUIRE(found);
 	}
+	connection.Rollback();
+}
+
+//! Leading arguments the statistics ruled out, on which only the code the statistics chose gives the result
+struct RuledOutInput {
+	vector<Value> arguments;
+	string result;
+};
+
+static const unordered_map<string, RuledOutInput> &RuledOutInputs() {
+	static const unordered_map<string, RuledOutInput> inputs {
+	    {"+", {{Value::UINTEGER(NumericLimits<uint32_t>::Maximum()), Value::UINTEGER(1)}, "0"}},
+	    {"-", {{Value::UINTEGER(0), Value::UINTEGER(1)}, "4294967295"}},
+	    {"*", {{Value::UINTEGER(1U << 31), Value::UINTEGER(2)}, "0"}},
+	    {"__cast", {{Value::INTEGER(300)}, "44"}},
+	    {"length", {{Value("é")}, "2"}},
+	    {"length_grapheme", {{Value("é")}, "2"}},
+	    {"substring", {{Value("éé")}, "é"}},
+	    {"substring_grapheme", {{Value("éé")}, "é"}},
+	    {"instr", {{Value("é1")}, "3"}}};
+	return inputs;
+}
+
+//! Functions with no ruled-out input to run, checked by the choice their bind data records instead
+static const unordered_set<string> &RecordedChoices() {
+	static const unordered_set<string> names {"//", "abs", "lower", "upper"};
+	return names;
+}
+
+static string RunOnArguments(ClientContext &context, const BoundFunctionExpression &expression,
+                             const vector<Value> &arguments) {
+	auto copy = expression.Copy();
+	auto &children = copy->Cast<BoundFunctionExpression>().GetChildrenMutable();
+	for (idx_t i = 0; i < arguments.size(); i++) {
+		children[i] = make_uniq<BoundConstantExpression>(arguments[i]);
+	}
+	Value result;
+	if (!ExpressionExecutor::TryEvaluateScalar(context, *copy, result)) {
+		return "error";
+	}
+	return result.ToString();
+}
+
+static void CheckRestoredCode(ClientContext &context, LogicalOperator &plan, idx_t &checked, idx_t &ran) {
+	LogicalOperatorVisitor::EnumerateExpressions(plan, [&](unique_ptr<Expression> *root) {
+		ExpressionIterator::VisitExpression<BoundFunctionExpression>(
+		    **root, [&](const BoundFunctionExpression &expression) {
+			    MemoryStream stream(Allocator::Get(context));
+			    BinarySerializer::Serialize(expression, stream);
+			    stream.Rewind();
+			    bound_parameter_map_t parameters;
+			    auto copy = BinaryDeserializer::Deserialize<Expression>(stream, context, parameters);
+			    auto &restored = copy->Cast<BoundFunctionExpression>();
+			    auto name = expression.Function().GetName().GetIdentifierName();
+			    CAPTURE(name);
+			    REQUIRE(expression.Function().GetErrorMode() == restored.Function().GetErrorMode());
+			    REQUIRE(bool(expression.BindInfo()) == bool(restored.BindInfo()));
+			    if (expression.BindInfo()) {
+				    REQUIRE(expression.BindInfo()->Equals(*restored.BindInfo()));
+			    }
+			    if (RecordedChoices().count(name)) {
+				    REQUIRE(expression.BindInfo()->Cast<StatisticsFunctionBindData>().uses_statistics_function);
+				    REQUIRE(restored.BindInfo()->Cast<StatisticsFunctionBindData>().uses_statistics_function);
+			    }
+			    checked++;
+			    auto entry = RuledOutInputs().find(name);
+			    if (entry != RuledOutInputs().end()) {
+				    REQUIRE(RunOnArguments(context, restored, entry->second.arguments) == entry->second.result);
+				    ran++;
+			    }
+		    });
+	});
+	for (auto &child : plan.children) {
+		CheckRestoredCode(context, *child, checked, ran);
+	}
+}
+
+TEST_CASE("Functions run the code statistics chose after serialization", "[serialization][function_invocation]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	REQUIRE_NO_FAIL(
+	    connection.Query("CREATE TABLE proven_input AS "
+	                     "SELECT (i - 50)::INTEGER i, (i + 1)::INTEGER j, i::UINTEGER u, (i + 100)::UINTEGER v, "
+	                     "i::VARCHAR s FROM range(100) r(i)"));
+	connection.BeginTransaction();
+	idx_t checked = 0;
+	idx_t ran = 0;
+	for (const auto &sql :
+	     {"SELECT repeat(s, 3) FROM proven_input", "SELECT u + v, v - u, u * v, i // j, abs(i) FROM proven_input",
+	      "SELECT i::TINYINT, j::UTINYINT FROM proven_input",
+	      "SELECT length(s), length_grapheme(s), lower(s), upper(s), substring(s, 1, 2), substring_grapheme(s, 3), "
+	      "instr(s, '1') FROM proven_input"}) {
+		auto plan = PlanAndOptimize(connection, sql);
+		CheckRestoredCode(*connection.context, *plan, checked, ran);
+	}
+	REQUIRE(checked == 15);
+	REQUIRE(ran == 10);
 	connection.Rollback();
 }
 
