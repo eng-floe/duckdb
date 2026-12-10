@@ -93,6 +93,8 @@ public:
 private:
 	//! Whether or not the profiler is enabled
 	bool enabled;
+	//! ClientConfig::profiler_records_operator_parameters, read once
+	bool records_parameters;
 	//! The timer used to time the execution time of the individual Physical Operators
 	Profiler op;
 	//! The stack of Physical Operators that are currently active

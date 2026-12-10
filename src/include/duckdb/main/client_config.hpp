@@ -42,6 +42,10 @@ struct ClientConfig {
 	//! Glob patterns for tracked_metrics (controls which metrics are gathered and displayed).
 	//! Default "*" means all metrics are tracked.
 	vector<string> tracked_metrics = {"*"};
+	//! Whether the operator profiler records each operator's parameters (ParamsToString) as its extra info, once for
+	//! every thread that runs the operator. A host that renders an operator's parameters itself turns it off: they are
+	//! the costliest part of profiling a short query.
+	bool profiler_records_operator_parameters = true;
 	//! Settings that are passed to the renderer of the profiler output (e.g. 'maximum_render_width' for the text
 	//! renderer). Settings that are not recognized by the active renderer are ignored.
 	unordered_map<string, Value> profiling_renderer_settings;

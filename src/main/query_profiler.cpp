@@ -472,6 +472,7 @@ void QueryProfiler::RenderProfilingNodeTree(TreeRenderer &renderer, BaseTreeRend
 
 OperatorProfiler::OperatorProfiler(ClientContext &context) : context(context) {
 	enabled = QueryProfiler::Get(context).IsEnabled();
+	records_parameters = ClientConfig::GetConfig(context).profiler_records_operator_parameters;
 }
 
 void OperatorProfiler::StartOperator(optional_ptr<const PhysicalOperator> phys_op) {
@@ -486,7 +487,9 @@ void OperatorProfiler::StartOperator(optional_ptr<const PhysicalOperator> phys_o
 	if (!OperatorMetricsIsInitialized(*active_operator)) {
 		// first time calling into this operator - fetch the info
 		auto &info = GetOperatorMetrics(*active_operator);
-		info.SetExtraInfo(active_operator->ParamsToString());
+		if (records_parameters) {
+			info.SetExtraInfo(active_operator->ParamsToString());
+		}
 	}
 
 	// Start the timing of the current operator.
