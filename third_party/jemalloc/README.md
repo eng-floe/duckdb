@@ -70,16 +70,19 @@ Define this just after the `#include`s.
 #define JE_MALLOC_CONF_BUFFER_SIZE 200
 char JE_MALLOC_CONF_BUFFER[JE_MALLOC_CONF_BUFFER_SIZE];
 ```
-This is what `jemalloc_constructor` in `jemalloc.c` should look like:
+`jemalloc.c` sets DuckDB's conf on jemalloc's own init path, so it holds whichever allocation initialises jemalloc
+first (a host that routes C++ `new` to jemalloc may allocate in a static initialiser before any constructor runs; a
+constructor priority cannot order it against the host's own priority-101 initialisers). Add this function just above
+`malloc_init_hard_a0_locked`. It runs under `init_lock`, so it must not call into jemalloc (no `duckdb_je_*`, no
+`operator new`); libc calls are fine, since jemalloc is prefixed:
 ```c++
-JEMALLOC_ATTR(constructor)
 static void
-jemalloc_constructor(void) {
+duckdb_malloc_conf_init(void) {
 	unsigned long long cpu_count = malloc_ncpus();
 	if (cpu_count == 0) {
 		cpu_count = duckdb_malloc_ncpus();
 	}
-	unsigned long long narenas = cpu_count / 2;
+	unsigned long long narenas = cpu_count;
 	if (narenas == 0) {
 	    narenas = 1;
 	}
@@ -87,17 +90,23 @@ jemalloc_constructor(void) {
 	if (bgt_count == 0) {
 		bgt_count = 1;
 	}
-	// decay is in ms
+	// decay is in ms. muzzy_decay_ms is 0 (jemalloc's default), so purged pages go back with MADV_DONTNEED, never
+	// MADV_FREE: x86 kernels without f7491d7c81db discard MADV_FREE'd huge pages written again (CVE-2026-97945)
 	unsigned long long decay = DUCKDB_JEMALLOC_DECAY * 1000;
 #ifdef DEBUG
-	snprintf(JE_MALLOC_CONF_BUFFER, JE_MALLOC_CONF_BUFFER_SIZE, "junk:true,oversize_threshold:268435456,dirty_decay_ms:%llu,muzzy_decay_ms:%llu,narenas:%llu,max_background_threads:%llu", decay, decay, narenas, bgt_count);
+	malloc_snprintf(JE_MALLOC_CONF_BUFFER, JE_MALLOC_CONF_BUFFER_SIZE, "junk:true,oversize_threshold:268435456,dirty_decay_ms:%llu,muzzy_decay_ms:0,narenas:%llu,max_background_threads:%llu", decay, narenas, bgt_count);
 #else
-	snprintf(JE_MALLOC_CONF_BUFFER, JE_MALLOC_CONF_BUFFER_SIZE, "oversize_threshold:268435456,dirty_decay_ms:%llu,muzzy_decay_ms:%llu,narenas:%llu,max_background_threads:%llu", decay, decay, narenas, bgt_count);
+	malloc_snprintf(JE_MALLOC_CONF_BUFFER, JE_MALLOC_CONF_BUFFER_SIZE, "oversize_threshold:268435456,dirty_decay_ms:%llu,muzzy_decay_ms:0,narenas:%llu,max_background_threads:%llu", decay, narenas, bgt_count);
 #endif
 	je_malloc_conf = JE_MALLOC_CONF_BUFFER;
-	malloc_init();
 }
 ```
+and call it in `malloc_init_hard_a0_locked`, just before `malloc_conf_init` reads the conf sources:
+```c++
+	duckdb_malloc_conf_init();
+	malloc_conf_init(&sc_data, bin_shard_sizes, readlink_buf);
+```
+`jemalloc_constructor` stays as upstream has it (`JEMALLOC_ATTR(constructor)`, body `malloc_init();`).
 
 Make `strerror_r` portable using this hack in `malloc_io.c`, just above the `buferror` function:
 ```c++
