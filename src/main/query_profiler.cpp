@@ -471,7 +471,9 @@ void QueryProfiler::RenderProfilingNodeTree(TreeRenderer &renderer, BaseTreeRend
 }
 
 OperatorProfiler::OperatorProfiler(ClientContext &context) : context(context) {
-	enabled = QueryProfiler::Get(context).IsEnabled();
+	const auto &profiler = QueryProfiler::Get(context);
+	enabled = profiler.IsEnabled();
+	track_extra_info = enabled && profiler.MetricIsTracked(MetricOperatorExtraInfo::Name);
 }
 
 void OperatorProfiler::StartOperator(optional_ptr<const PhysicalOperator> phys_op) {
@@ -486,7 +488,9 @@ void OperatorProfiler::StartOperator(optional_ptr<const PhysicalOperator> phys_o
 	if (!OperatorMetricsIsInitialized(*active_operator)) {
 		// first time calling into this operator - fetch the info
 		auto &info = GetOperatorMetrics(*active_operator);
-		info.SetExtraInfo(active_operator->ParamsToString());
+		if (track_extra_info) {
+			info.SetExtraInfo(active_operator->ParamsToString());
+		}
 	}
 
 	// Start the timing of the current operator.
@@ -1128,8 +1132,9 @@ unique_ptr<ProfilingNode> QueryProfiler::CreateTree(const PhysicalOperator &root
 
 	info.name = root_p.GetName();
 	info.operator_type = root_p.type;
-	auto params = root_p.ParamsToString();
-	info.SetExtraInfo(std::move(params));
+	if (MetricIsTracked(MetricOperatorExtraInfo::Name)) {
+		info.SetExtraInfo(root_p.ParamsToString());
+	}
 
 	tree_map.insert(make_pair(reference<const PhysicalOperator>(root_p), reference<ProfilingNode>(*node)));
 	if (root_p.type == PhysicalOperatorType::CTE_SCAN) {

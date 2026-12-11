@@ -1,6 +1,8 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/main/query_profiler.hpp"
+#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/main/statement_iterator.hpp"
 
@@ -57,6 +59,43 @@ TEST_CASE("Test query profiler, no query in the profiling output.", "[api]") {
 	REQUIRE(output.size() > 0);
 	query_not_found_in_output = output.find(query) == std::string::npos;
 	REQUIRE(query_not_found_in_output);
+}
+
+TEST_CASE("The profiler only renders scan parameters when operator.extra_info is tracked", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	static atomic<bool> rendered {false};
+	TableFunction scan(
+	    "profile_probe", {}, [](ClientContext &, TableFunctionInput &, DataChunk &) {},
+	    [](ClientContext &, TableFunctionBindInput &, vector<LogicalType> &types,
+		   vector<Identifier> &names) -> unique_ptr<FunctionData> {
+		    types.push_back(LogicalType::INTEGER);
+		    names.emplace_back("i");
+		    return nullptr;
+	    });
+	scan.to_string = [](TableFunctionToStringInput &) -> InsertionOrderPreservingMap<string> {
+		rendered = true;
+		return {};
+	};
+	CreateTableFunctionInfo info(std::move(scan));
+	con.context->RegisterFunction(info);
+	REQUIRE_NO_FAIL(con.Query("PRAGMA enable_profiling = 'no_output'"));
+
+	string query;
+	SECTION("Ordinary profile") {
+		query = "SELECT * FROM profile_probe()";
+	}
+	SECTION("EXPLAIN ANALYZE") {
+		query = "EXPLAIN ANALYZE SELECT * FROM profile_probe()";
+	}
+	rendered = false;
+	REQUIRE_NO_FAIL(con.Query(query));
+	REQUIRE(rendered.load());
+
+	REQUIRE_NO_FAIL(con.Query("SET tracked_metrics = ['operator.timing']"));
+	rendered = false;
+	REQUIRE_NO_FAIL(con.Query(query));
+	REQUIRE_FALSE(rendered.load());
 }
 
 TEST_CASE("Disabling profiling resets the active query profiler", "[api]") {

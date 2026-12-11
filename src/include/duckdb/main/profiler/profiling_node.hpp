@@ -93,6 +93,7 @@ public:
 private:
 	//! Whether or not the profiler is enabled
 	bool enabled;
+	bool track_extra_info;
 	//! The timer used to time the execution time of the individual Physical Operators
 	Profiler op;
 	//! The stack of Physical Operators that are currently active
