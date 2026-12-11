@@ -35,6 +35,8 @@ public:
 	//! guaranteed not to remove any rows. A barred expression must never be evaluated on rows that an operator below
 	//! it filters out.
 	static bool BarrierCanPassThrough(LogicalOperatorType type);
+	//! Whether a filter may move: not when it can throw, unless allow_throwing_filter_pushdown is set
+	bool CanPushDown(const Expression &filter) const;
 
 	struct Filter {
 		unordered_set<TableIndex> bindings;
@@ -61,6 +63,8 @@ private:
 	vector<unique_ptr<Filter>> filters;
 	//! Gives `op`, which outputs every row of its child, its child's rows, which the filters pushed below it may cut
 	static void TakeChildCardinality(LogicalOperator &op);
+	//! Pushes into `get`, which sets always_push_accepted_filters, each filter on one of its columns that it accepts
+	void PushAcceptedFilters(LogicalGet &get);
 	//! Push down a LogicalAggregate op
 	unique_ptr<LogicalOperator> PushdownAggregate(unique_ptr<LogicalOperator> op);
 	//! Push down a distinct operator

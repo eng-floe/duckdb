@@ -88,6 +88,13 @@
         "custom_implementation": true
     },
     {
+        "name": "allow_throwing_filter_pushdown",
+        "description": "Whether filter pushdown also moves filters that can throw an error, as PostgreSQL does. A moved filter can then run on rows another filter would have removed first, and raise an error the query would not otherwise raise.",
+        "type": "BOOLEAN",
+        "default_scope": "local",
+        "default_value": "false"
+    },
+    {
         "name": "allow_unredacted_secrets",
         "description": "Allow printing unredacted secrets.",
         "type": "BOOLEAN",
