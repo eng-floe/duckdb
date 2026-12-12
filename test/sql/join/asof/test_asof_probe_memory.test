@@ -1,5 +1,5 @@
 # name: test/sql/join/asof/test_asof_probe_memory.test
-# description: The ASOF probe keeps a wide right side only if all its copies fit in the memory limit
+# description: The ASOF probe keeps a wide right side only if it can reserve the memory for it
 # group: [asof]
 
 statement ok
@@ -16,3 +16,41 @@ ASOF LEFT JOIN (SELECT repeat('x', 16000) || lpad(i::VARCHAR, 6, '0') AS v FROM 
 ON repeat('x', 16000) || lpad((l.t * 5)::VARCHAR, 6, '0') >= r.v;
 ----
 1000	16006000
+
+# A right side of about 120MB that the probe gives up, and that the sort takes over while the probe still holds it
+query III
+SELECT count(*), count(r.t), sum(length(r.payload))
+FROM range(1000) l(t)
+ASOF LEFT JOIN (SELECT i AS t, repeat('x', 12000) || i::VARCHAR AS payload FROM range(10000) src(i)) r
+ON l.t >= r.t;
+----
+1000	1000	12002890
+
+# Three wide right sides in one query share the memory limit
+statement ok
+SET memory_limit = '100MB';
+
+statement ok
+CREATE TABLE r AS SELECT i AS t, repeat('x', 5000) || i::VARCHAR AS v FROM range(5000) src(i);
+
+query II
+SELECT count(*), sum(length(r1.v) + length(r2.v) + length(r3.v))
+FROM range(1000) l(t)
+ASOF LEFT JOIN r r1 ON l.t >= r1.t
+ASOF LEFT JOIN r r2 ON l.t >= r2.t
+ASOF LEFT JOIN r r3 ON l.t >= r3.t;
+----
+1000	15008670
+
+
+# A right chunk the probe cannot keep is sorted directly, as sorting alone would
+statement ok
+SET threads = 8;
+
+query III
+SELECT count(*), count(r.t), sum(length(r.payload))
+FROM range(1000) l(t)
+ASOF LEFT JOIN (SELECT i AS t, repeat('x', 12000) || i::VARCHAR AS payload FROM range(2000) src(i)) r
+ON l.t >= r.t;
+----
+1000	1000	12002890

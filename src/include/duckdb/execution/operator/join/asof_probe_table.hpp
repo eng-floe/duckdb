@@ -16,6 +16,7 @@
 #include "duckdb/execution/physical_operator_states.hpp"
 #include "duckdb/execution/progress_data.hpp"
 #include "duckdb/function/create_sort_key.hpp"
+#include "duckdb/storage/temporary_memory_manager.hpp"
 
 namespace duckdb {
 
@@ -30,6 +31,8 @@ public:
 public:
 	//! Encode the join keys (the equalities, then the ASOF value)
 	void Encode(DataChunk &keys);
+	//! The memory the probe takes to keep the encoded keys and values
+	idx_t KeptSize() const;
 
 public:
 	const AsOfProbeTable &table;
@@ -79,14 +82,16 @@ public:
 	static bool CanProbe(const PhysicalAsOfJoin &op);
 
 	//! Keep a right chunk while the right side is small enough. If it is not, return false and give the rows kept so
-	//! far, this chunk included, back in released, or leave released empty if they were given back already.
+	//! far, without this chunk, back in released, or leave released empty if they were given back already.
 	bool SinkRight(AsOfProbeRightState &state, DataChunk &chunk, unique_ptr<ColumnDataCollection> &released);
+	//! Return the probe's memory, once the rows it gave back are in the sort
+	void ReleaseMemory();
 	//! Did the probe keep the whole right side?
 	bool CanBuild() const {
 		return right_capture != nullptr;
 	}
 	//! Index the right rows, so the left side probes them
-	void Build(ClientContext &client);
+	void Build();
 	//! Is the left side probing this table?
 	bool IsActive() const {
 		return active;
@@ -97,16 +102,20 @@ private:
 	void Probe(const AsOfProbeKeys &keys, unsafe_vector<idx_t> &matches) const;
 	template <bool FIXED_VALUE>
 	void ProbeValues(const AsOfProbeKeys &keys, unsafe_vector<idx_t> &matches) const;
-	//! The rows kept so far take more memory than the probe may use
-	bool IsTooLarge() const;
+	//! Can the probe reserve the memory that the rows kept so far need, with chunk_bytes more?
+	bool CanReserve(idx_t chunk_bytes);
+	//! The memory the built table holds
+	idx_t BuiltSize();
+	//! The memory a copy of the chunk takes, with strings counted wherever they are stored
+	static idx_t CopySize(DataChunk &chunk);
 	idx_t FindSlot(const unsafe_vector<uint64_t> &fixed, const unsafe_vector<string_t> &bytes, idx_t row) const;
 	idx_t FindGroup(const unsafe_vector<uint64_t> &fixed, const unsafe_vector<string_t> &bytes, idx_t row) const;
 	idx_t AddGroup(idx_t key);
 
 private:
+	ClientContext &client;
 	const PhysicalAsOfJoin &op;
 	const idx_t threshold;
-	const idx_t memory_limit;
 	bool active = false;
 
 	//! The key and value layouts
@@ -122,6 +131,8 @@ private:
 	//! The right rows while they are few enough, and the encoded keys and values of those that can match
 	atomic<bool> capturing;
 	mutex capture_lock;
+	//! The memory the probe holds, shared with the database's other operators
+	unique_ptr<TemporaryMemoryState> memory_state;
 	idx_t right_count = 0;
 	unique_ptr<ColumnDataCollection> right_capture;
 	unsafe_vector<uint64_t> right_fixed_keys;

@@ -165,7 +165,7 @@ public:
 			}
 			//	The probe kept every right row, so the right side's sort is empty
 			strategy_sinks[1].reset();
-			probe_table->Build(client);
+			probe_table->Build();
 			//	The left side is next, and is probed instead of sorted
 			child = 0;
 			return true;
@@ -317,12 +317,14 @@ SinkResultType PhysicalAsOfJoin::Sink(ExecutionContext &context, DataChunk &chun
 		if (gstate.probe_table->SinkRight(*lstate.right_probe, chunk, released)) {
 			return SinkResultType::NEED_MORE_INPUT;
 		}
-		//	The right side is too large to probe, so the rows the probe kept are sorted, this chunk included
+		//	The right side is too large to probe, so the rows the probe kept are sorted, then this chunk
 		if (released) {
 			for (auto &kept : released->Chunks()) {
 				sort_strategy.Sink(context, kept, hsink);
 			}
-			return SinkResultType::NEED_MORE_INPUT;
+			released.reset();
+			//	The kept rows are in the sort, so the probe holds nothing more
+			gstate.probe_table->ReleaseMemory();
 		}
 	}
 
