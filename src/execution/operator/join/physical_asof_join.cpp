@@ -237,6 +237,8 @@ public:
 	void InitializeProbe(ExecutionContext &context, AsOfGlobalSinkState &gsink) {
 		probe.reset();
 		right_probe.reset();
+		right_gathered.Destroy();
+		gathered_bytes = 0;
 		auto &probe_table = gsink.probe_table;
 		if (!probe_table) {
 			return;
@@ -251,6 +253,14 @@ public:
 	LocalStatePtr local_partition;
 	//! Encodes the right rows for the probe while it keeps them
 	unique_ptr<AsOfProbeRightState> right_probe;
+	//! Small right chunks gathered into one before the probe takes them
+	DataChunk right_gathered;
+	//! The memory a copy of the gathered rows takes
+	idx_t gathered_bytes = 0;
+
+	//! Hand the gathered rows to the probe, or to the sort once the probe gave up
+	void SinkGathered(ExecutionContext &context, const PhysicalAsOfJoin &op, AsOfGlobalSinkState &gstate,
+	                  InterruptState &interrupt_state);
 	//! Joins the left rows when the left side probes a small right side
 	unique_ptr<AsOfProbeLocalState> probe;
 
@@ -332,14 +342,9 @@ SinkNextBatchType PhysicalAsOfJoin::NextBatch(ExecutionContext &context, Operato
 //===--------------------------------------------------------------------===//
 // Sink
 //===--------------------------------------------------------------------===//
-SinkResultType PhysicalAsOfJoin::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &sink) const {
-	auto &gstate = sink.global_state.Cast<AsOfGlobalSinkState>();
-	auto &lstate = sink.local_state.Cast<AsOfLocalSinkState>();
-
-	if (lstate.probe) {
-		lstate.probe->Sink(chunk);
-		return SinkResultType::NEED_MORE_INPUT;
-	}
+static SinkResultType SinkRight(ExecutionContext &context, const PhysicalAsOfJoin &op, AsOfGlobalSinkState &gstate,
+                                AsOfLocalSinkState &lstate, DataChunk &chunk, InterruptState &interrupt_state) {
+	const auto &partition_infos = op.partition_infos;
 	if (!partition_infos.empty()) {
 		if (!lstate.partition_group) {
 			child_list_t<Value> partition_values;
@@ -364,13 +369,15 @@ SinkResultType PhysicalAsOfJoin::Sink(ExecutionContext &context, DataChunk &chun
 
 	auto &sort_strategy = *gstate.sort_strategies[gstate.child];
 
-	OperatorSinkInput hsink {*lstate.partition_group, *lstate.local_partition, sink.interrupt_state};
+	OperatorSinkInput hsink {*lstate.partition_group, *lstate.local_partition, interrupt_state};
 
 	if (lstate.right_probe) {
 		unique_ptr<ColumnDataCollection> released;
 		if (gstate.probe_table->SinkRight(*lstate.right_probe, chunk, released)) {
 			return SinkResultType::NEED_MORE_INPUT;
 		}
+		//	The probe keeps no more right chunks, so this thread's encoded keys are not needed
+		lstate.right_probe.reset();
 		//	The right side is too large to probe, so the rows the probe kept are sorted, then this chunk
 		if (released) {
 			for (auto &kept : released->Chunks()) {
@@ -385,12 +392,68 @@ SinkResultType PhysicalAsOfJoin::Sink(ExecutionContext &context, DataChunk &chun
 	return sort_strategy.Sink(context, chunk, hsink);
 }
 
+void AsOfLocalSinkState::SinkGathered(ExecutionContext &context, const PhysicalAsOfJoin &op,
+                                      AsOfGlobalSinkState &gstate, InterruptState &interrupt_state) {
+	SinkRight(context, op, gstate, *this, right_gathered, interrupt_state);
+	right_gathered.Reset();
+	gathered_bytes = 0;
+}
+
+//! Right chunks this small are gathered before the probe takes them
+static constexpr idx_t SMALL_CHUNK_ROWS = STANDARD_VECTOR_SIZE / 4;
+//! The probe takes the gathered rows once they reach this many
+static constexpr idx_t GATHERED_ROWS = STANDARD_VECTOR_SIZE / 2;
+//! Gathered rows stay this small, so they need no reservation
+static constexpr idx_t GATHERED_BYTES = 1024 * 1024;
+
+SinkResultType PhysicalAsOfJoin::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &sink) const {
+	auto &gstate = sink.global_state.Cast<AsOfGlobalSinkState>();
+	auto &lstate = sink.local_state.Cast<AsOfLocalSinkState>();
+
+	if (lstate.probe) {
+		lstate.probe->Sink(chunk);
+		return SinkResultType::NEED_MORE_INPUT;
+	}
+	if (!lstate.right_probe) {
+		return SinkRight(context, *this, gstate, lstate, chunk, sink.interrupt_state);
+	}
+	//	Small chunks are gathered, so the probe takes its locks once per gathered chunk
+	auto &gathered = lstate.right_gathered;
+	if (chunk.size() >= SMALL_CHUNK_ROWS) {
+		if (gathered.size()) {
+			lstate.SinkGathered(context, *this, gstate, sink.interrupt_state);
+		}
+		return SinkRight(context, *this, gstate, lstate, chunk, sink.interrupt_state);
+	}
+	const auto bytes = AsOfProbeTable::CopySize(chunk);
+	if (gathered.size() && lstate.gathered_bytes + bytes > GATHERED_BYTES) {
+		lstate.SinkGathered(context, *this, gstate, sink.interrupt_state);
+	}
+	if (bytes > GATHERED_BYTES || !lstate.right_probe) {
+		return SinkRight(context, *this, gstate, lstate, chunk, sink.interrupt_state);
+	}
+	if (!gathered.ColumnCount()) {
+		gathered.Initialize(context.client, chunk.GetTypes());
+	}
+	gathered.Append(chunk);
+	lstate.gathered_bytes += bytes;
+	if (gathered.size() >= GATHERED_ROWS) {
+		lstate.SinkGathered(context, *this, gstate, sink.interrupt_state);
+	}
+	return SinkResultType::NEED_MORE_INPUT;
+}
+
 //===--------------------------------------------------------------------===//
 // Combine
 //===--------------------------------------------------------------------===//
 SinkCombineResultType PhysicalAsOfJoin::Combine(ExecutionContext &context, OperatorSinkCombineInput &combine) const {
 	auto &gstate = combine.global_state.Cast<AsOfGlobalSinkState>();
 	auto &lstate = combine.local_state.Cast<AsOfLocalSinkState>();
+	if (lstate.right_gathered.size()) {
+		lstate.SinkGathered(context, *this, gstate, combine.interrupt_state);
+	}
+	//	This thread encodes no more right chunks
+	lstate.right_probe.reset();
 
 	if (lstate.probe) {
 		lstate.probe->Combine();
