@@ -180,6 +180,20 @@ void AsOfProbeKeys::Encode(DataChunk &keys) {
 	}
 }
 
+idx_t AsOfProbeKeys::KeptSize() const {
+	const auto width = table.key_count + 1;
+	idx_t size = 0;
+	for (idx_t i = 0; i < count; ++i) {
+		if (!valid.RowIsValid(i)) {
+			continue;
+		}
+		size += sizeof(uint32_t);
+		size += table.fixed_keys ? width * sizeof(uint64_t) : sizeof(string_t) + byte_keys[i].GetSize();
+		size += table.fixed_value ? sizeof(uint64_t) : sizeof(string_t) + byte_values[i].GetSize();
+	}
+	return size;
+}
+
 //===--------------------------------------------------------------------===//
 // AsOfProbeRightState
 //===--------------------------------------------------------------------===//
@@ -195,9 +209,8 @@ AsOfProbeRightState::AsOfProbeRightState(ClientContext &client, AsOfProbeTable &
 // AsOfProbeTable
 //===--------------------------------------------------------------------===//
 AsOfProbeTable::AsOfProbeTable(ClientContext &client, const PhysicalAsOfJoin &op, idx_t threshold)
-    : op(op), threshold(threshold), memory_limit(BufferManager::GetBufferManager(client).GetOperatorMemoryLimit()),
-      value_modifiers(op.lhs_orders[0].type, op.lhs_orders[0].null_order), capturing(true),
-      heap(BufferAllocator::Get(client)) {
+    : client(client), op(op), threshold(threshold), value_modifiers(op.lhs_orders[0].type, op.lhs_orders[0].null_order),
+      capturing(true), heap(BufferAllocator::Get(client)) {
 	const auto &types = op.join_key_types;
 	key_count = types.size() - 1;
 	fixed_keys = true;
@@ -215,6 +228,9 @@ AsOfProbeTable::AsOfProbeTable(ClientContext &client, const PhysicalAsOfJoin &op
 	         op.comparison_type == ExpressionType::COMPARE_LESSTHAN;
 
 	right_capture = make_uniq<ColumnDataCollection>(client, op.children[1].get().GetTypes());
+	//	Reserve nothing until right rows arrive
+	memory_state = TemporaryMemoryManager::Get(client).Register(client);
+	memory_state->SetZero();
 	buffer_types = op.children[0].get().GetTypes();
 	buffer_types.emplace_back(LogicalType::UBIGINT);
 	buffer = make_uniq<ColumnDataCollection>(client, buffer_types);
@@ -262,10 +278,13 @@ bool AsOfProbeTable::SinkRight(AsOfProbeRightState &state, DataChunk &chunk,
 	if (!right_capture) {
 		return false;
 	}
-	right_capture->Append(chunk);
-	const auto base = right_count;
-	right_count += chunk.size();
-	if (right_count <= threshold && right_count <= NumericLimits<uint32_t>::Maximum()) {
+	//	Decide before copying the chunk, so a chunk that does not fit is sorted without a copy
+	const auto count = right_count + chunk.size();
+	const auto chunk_bytes = 2 * CopySize(chunk) + encoded.KeptSize();
+	if (count <= threshold && count <= NumericLimits<uint32_t>::Maximum() && CanReserve(chunk_bytes)) {
+		right_capture->Append(chunk);
+		const auto base = right_count;
+		right_count = count;
 		const auto width = key_count + 1;
 		for (idx_t i = 0; i < chunk.size(); ++i) {
 			if (!encoded.valid.RowIsValid(i)) {
@@ -284,13 +303,13 @@ bool AsOfProbeTable::SinkRight(AsOfProbeRightState &state, DataChunk &chunk,
 				right_byte_values.push_back(heap.AddBlob(encoded.byte_values[i]));
 			}
 		}
-		if (!IsTooLarge()) {
-			return true;
-		}
+		return true;
 	}
 
 	//	Too large to probe, so the right side is sorted after all
 	capturing = false;
+	//	Keep the reservation while the rows are sorted, without asking for more
+	memory_state->SetRemainingSize(memory_state->GetReservation());
 	released = std::move(right_capture);
 	unsafe_vector<uint64_t>().swap(right_fixed_keys);
 	unsafe_vector<string_t>().swap(right_byte_keys);
@@ -301,13 +320,54 @@ bool AsOfProbeTable::SinkRight(AsOfProbeRightState &state, DataChunk &chunk,
 	return false;
 }
 
-bool AsOfProbeTable::IsTooLarge() const {
+bool AsOfProbeTable::CanReserve(idx_t chunk_bytes) {
 	//	Building copies the right rows once more
-	const auto row_bytes = right_capture->SizeInBytes() * 2;
+	const auto row_bytes = right_capture->SizeInBytes() * 2 + chunk_bytes;
 	const auto key_bytes = (right_fixed_keys.capacity() + right_fixed_values.capacity()) * sizeof(uint64_t) +
 	                       (right_byte_keys.capacity() + right_byte_values.capacity()) * sizeof(string_t) +
 	                       right_key_rows.capacity() * sizeof(uint32_t) + heap.SizeInBytes();
-	return row_bytes + key_bytes > memory_limit;
+	const auto required = row_bytes + key_bytes;
+	//	Nothing can spill, so every reservation would be granted: keep to the share each operator is guaranteed
+	if (!BufferManager::GetBufferManager(client).HasTemporaryDirectory() &&
+	    required > memory_state->GetMinimumReservation()) {
+		return false;
+	}
+	if (required > memory_state->GetReservation()) {
+		memory_state->SetRemainingSizeAndUpdateReservation(client, required);
+	}
+	return required <= memory_state->GetReservation();
+}
+
+void AsOfProbeTable::ReleaseMemory() {
+	memory_state->SetZero();
+}
+
+idx_t AsOfProbeTable::CopySize(DataChunk &chunk) {
+	idx_t size = 0;
+	for (auto &vec : chunk.data) {
+		const auto physical_type = vec.GetType().InternalType();
+		if (physical_type == PhysicalType::VARCHAR) {
+			size += chunk.size() * sizeof(string_t);
+			for (auto entry : vec.Values<string_t>()) {
+				if (entry.IsValid() && !entry.GetValue().IsInlined()) {
+					size += entry.GetValue().GetSize();
+				}
+			}
+		} else if (TypeIsConstantSize(physical_type)) {
+			size += chunk.size() * GetTypeIdSize(physical_type);
+		} else {
+			size += vec.GetAllocationSize();
+		}
+	}
+	return size;
+}
+
+idx_t AsOfProbeTable::BuiltSize() {
+	return CopySize(right_rows) + heap.SizeInBytes() +
+	       (slot_groups.capacity() + group_begin.capacity() + group_end.capacity()) * sizeof(idx_t) +
+	       (slot_fixed_keys.capacity() + sorted_fixed_values.capacity()) * sizeof(uint64_t) +
+	       (slot_byte_keys.capacity() + sorted_byte_values.capacity()) * sizeof(string_t) +
+	       sorted_rows.capacity() * sizeof(uint32_t) + right_matched.capacity() / 8;
 }
 
 idx_t AsOfProbeTable::FindSlot(const unsafe_vector<uint64_t> &fixed, const unsafe_vector<string_t> &bytes,
@@ -361,7 +421,7 @@ idx_t AsOfProbeTable::AddGroup(idx_t key) {
 	return slot_groups[slot];
 }
 
-void AsOfProbeTable::Build(ClientContext &client) {
+void AsOfProbeTable::Build() {
 	const auto &right_types = op.children[1].get().GetTypes();
 	const idx_t row_count = right_count;
 	const idx_t keyed_rows = right_key_rows.size();
@@ -444,6 +504,8 @@ void AsOfProbeTable::Build(ClientContext &client) {
 	if (IsRightOuterJoin(op.join_type)) {
 		right_matched.assign(row_count, false);
 	}
+	//	Hold only what the left side probes
+	memory_state->SetRemainingSizeAndUpdateReservation(client, BuiltSize());
 	active = true;
 }
 

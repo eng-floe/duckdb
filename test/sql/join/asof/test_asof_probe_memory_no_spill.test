@@ -1,0 +1,21 @@
+# name: test/sql/join/asof/test_asof_probe_memory_no_spill.test
+# description: Without a temporary directory, the ASOF probe keeps only the memory every operator is guaranteed
+# group: [asof]
+
+statement ok
+SET temp_directory = '';
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET memory_limit = '200MB';
+
+# A right side of about 64MB that sorting fits, but probing it would not
+query II
+SELECT count(*), sum(length(r.v))
+FROM range(1000) l(t)
+ASOF LEFT JOIN (SELECT repeat('x', 16000) || lpad(i::VARCHAR, 6, '0') AS v FROM range(4000) src(i)) r
+ON repeat('x', 16000) || lpad((l.t * 5)::VARCHAR, 6, '0') >= r.v;
+----
+1000	16006000
