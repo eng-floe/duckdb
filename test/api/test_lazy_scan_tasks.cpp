@@ -65,7 +65,7 @@ TEST_CASE("A late scan task contributes after its root has finished", "[api]") {
 	TableFunction scan(
 	    "lazy_scan", {}, LazyScanRead,
 	    [](ClientContext &, TableFunctionBindInput &, vector<LogicalType> &types,
-		   vector<Identifier> &names) -> unique_ptr<FunctionData> {
+	       vector<Identifier> &names) -> unique_ptr<FunctionData> {
 		    types.push_back(LogicalType::BIGINT);
 		    names.emplace_back("id");
 		    return make_uniq<TableFunctionData>();
