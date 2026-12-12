@@ -141,6 +141,10 @@ public:
 	virtual ~GlobalSourceState() {
 	}
 
+	virtual idx_t MaxScanThreads() const {
+		return 0;
+	}
+
 	virtual idx_t MaxThreads() {
 		return 1;
 	}
@@ -201,6 +205,7 @@ struct OperatorSourceInput {
 	LocalSourceState &local_state;
 	InterruptState &interrupt_state;
 	SourceBatchIndexState batch_index_state = SourceBatchIndexState::UNCHANGED;
+	idx_t requested_threads = 0;
 };
 
 struct OperatorSinkCombineInput {

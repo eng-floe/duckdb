@@ -883,6 +883,10 @@ PipelineExecutor::SourceFetchResult PipelineExecutor::FetchFromSource(DataChunk 
 	}
 	EndOperator(*pipeline.source, &result);
 
+	if (scan_task && source_input.requested_threads && result.size() > 0) {
+		scan_task->TryGrow(source_input.requested_threads);
+	}
+
 	if (pipeline.executor.GetProgressVerifier()) {
 		unsampled_progress_rows = result.size();
 	}

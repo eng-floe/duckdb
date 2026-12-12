@@ -48,15 +48,19 @@ enum class ExternalInputEventState : uint8_t {
 	EXTERNAL_INPUT_COMPLETED
 };
 
+struct ScanTaskGroup;
+
 class PipelineTask : public ExecutorTask {
 	static constexpr const idx_t PARTIAL_CHUNK_COUNT = 50;
 
 public:
-	explicit PipelineTask(Pipeline &pipeline_p, shared_ptr<Event> event_p);
+	explicit PipelineTask(Pipeline &pipeline_p, shared_ptr<Event> event_p, shared_ptr<ScanTaskGroup> group = nullptr);
+	void TryGrow(idx_t requested_threads);
 
 	Pipeline &pipeline;
 	unique_ptr<PipelineExecutor> pipeline_executor;
 	optional_idx reserved_batch_index;
+	shared_ptr<ScanTaskGroup> group;
 
 	string TaskType() const override {
 		return "PipelineTask";
@@ -282,7 +286,8 @@ private:
 	void InheritDependencies(const Pipeline &other);
 	void ClearExternalInput();
 	void ScheduleSequentialTask(shared_ptr<Event> &event);
-	bool LaunchScanTasks(shared_ptr<Event> &event, idx_t max_threads);
+	bool LaunchScanTasks(shared_ptr<Event> &event, idx_t max_threads, idx_t initial_threads);
+	bool CanGrowScan() const;
 	void ResetSinkAndOperators();
 	void ResetBatchIndexes();
 	shared_ptr<GlobalSourceState> GetSourceState();
@@ -292,7 +297,7 @@ private:
 	void PreventSinkBlocking();
 	void PreventBlocking();
 
-	bool TryGetMaxThreads(idx_t &max_threads);
+	bool TryGetMaxThreads(idx_t &max_threads, idx_t *initial_threads = nullptr);
 	bool ScheduleParallel(shared_ptr<Event> &event);
 	void ScheduleExternalInputEvent(shared_ptr<Event> event);
 };
