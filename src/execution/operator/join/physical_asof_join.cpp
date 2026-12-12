@@ -404,7 +404,7 @@ static constexpr idx_t SMALL_CHUNK_ROWS = STANDARD_VECTOR_SIZE / 4;
 //! The probe takes the gathered rows once they reach this many
 static constexpr idx_t GATHERED_ROWS = STANDARD_VECTOR_SIZE / 2;
 //! Gathered rows stay this small, so they need no reservation
-static constexpr idx_t GATHERED_BYTES = 1024 * 1024;
+static constexpr idx_t GATHERED_BYTES = idx_t(1024) * 1024;
 
 SinkResultType PhysicalAsOfJoin::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &sink) const {
 	auto &gstate = sink.global_state.Cast<AsOfGlobalSinkState>();
