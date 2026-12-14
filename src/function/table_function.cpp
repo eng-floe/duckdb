@@ -30,7 +30,7 @@ BaseTableFunction::BaseTableFunction(table_function_t function_, table_function_
       get_partition_stats(nullptr), get_virtual_columns(nullptr), get_row_id_columns(nullptr), set_scan_order(nullptr),
       serialize(nullptr), deserialize(nullptr), projection_pushdown(false), filter_pushdown(false), filter_prune(false),
       sampling_pushdown(false), late_materialization(false), multi_column_filter_pushdown(false),
-      return_type(TableFunctionReturnType::TABLE_RETURNING_FUNCTION) {
+      always_push_accepted_filters(false), return_type(TableFunctionReturnType::TABLE_RETURNING_FUNCTION) {
 }
 
 TableFunction::TableFunction(Identifier name, const vector<LogicalType> &arguments, table_function_t function_,
@@ -121,6 +121,7 @@ BoundTableFunction::BoundTableFunction(shared_ptr<const TableFunction> function_
 	sampling_pushdown = function.sampling_pushdown;
 	late_materialization = function.late_materialization;
 	multi_column_filter_pushdown = function.multi_column_filter_pushdown;
+	always_push_accepted_filters = function.always_push_accepted_filters;
 	function_info = function.function_info;
 	BaseTableFunction::return_type = function.return_type;
 	call_return_type = function.call_return_type;
@@ -183,7 +184,8 @@ bool BaseTableFunction::operator==(const BaseTableFunction &rhs) const {
 	       projection_pushdown == rhs.projection_pushdown && filter_pushdown == rhs.filter_pushdown &&
 	       filter_prune == rhs.filter_prune && sampling_pushdown == rhs.sampling_pushdown &&
 	       late_materialization == rhs.late_materialization &&
-	       multi_column_filter_pushdown == rhs.multi_column_filter_pushdown && return_type == rhs.return_type &&
+	       multi_column_filter_pushdown == rhs.multi_column_filter_pushdown &&
+	       always_push_accepted_filters == rhs.always_push_accepted_filters && return_type == rhs.return_type &&
 	       global_initialization == rhs.global_initialization;
 }
 

@@ -1,4 +1,6 @@
+#include "duckdb/floe/floe_filter_pushdown.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parser/expression_map.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -94,7 +96,8 @@ static bool ExprIsFunctionOnlyOf(const Expression &expr, const expression_set_t 
 //! the left and right table respectively, then pushdown `P(l)` to the left
 //! table, `P(r)` to the right table, and remove the original filter.
 static bool
-PushDownFiltersOnCoalescedEqualJoinKeys(vector<unique_ptr<Filter>> &filters, vector<JoinCondition> &join_conditions,
+PushDownFiltersOnCoalescedEqualJoinKeys(ClientContext &context, vector<unique_ptr<Filter>> &filters,
+                                        vector<JoinCondition> &join_conditions,
                                         const std::function<void(unique_ptr<Expression> filter)> &pushdown_left,
                                         const std::function<void(unique_ptr<Expression> filter)> &pushdown_right) {
 	// Generate set of all possible coalesced join keys expressions to later
@@ -122,7 +125,7 @@ PushDownFiltersOnCoalescedEqualJoinKeys(vector<unique_ptr<Filter>> &filters, vec
 	bool has_applied_pushdown = false;
 	for (idx_t i = 0; i < filters.size(); i++) {
 		auto &filter = filters[i]->filter;
-		if (filter->IsVolatile() || filter->CanThrow()) {
+		if (filter->IsVolatile() || !floe_pushdown::CanPushDown(context, *filter)) {
 			continue;
 		}
 
@@ -184,7 +187,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownOuterJoin(unique_ptr<Logical
 	FilterPushdown left_pushdown(optimizer, convert_mark_joins, projection_mode);
 	FilterPushdown right_pushdown(optimizer, convert_mark_joins, projection_mode);
 	auto has_applied_pushdown = PushDownFiltersOnCoalescedEqualJoinKeys(
-	    filters, join.conditions, [&](unique_ptr<Expression> filter) { left_pushdown.AddFilter(std::move(filter)); },
+	    optimizer.context, filters, join.conditions,
+	    [&](unique_ptr<Expression> filter) { left_pushdown.AddFilter(std::move(filter)); },
 	    [&](unique_ptr<Expression> filter) { right_pushdown.AddFilter(std::move(filter)); });
 
 	if (!has_applied_pushdown) {

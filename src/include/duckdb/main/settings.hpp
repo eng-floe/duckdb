@@ -242,6 +242,21 @@ struct AllowPersistentSecretsSetting {
 	static Value GetSetting(const ClientContext &context);
 };
 
+struct AllowThrowingFilterPushdownSetting {
+	using RETURN_TYPE = bool;
+	static constexpr const char *Name = "allow_throwing_filter_pushdown";
+	static constexpr const char *Description =
+	    "Whether filter pushdown also moves filters that can throw an error, as PostgreSQL does. A moved filter can "
+	    "then run on rows another filter would have removed first, and raise an error the query would not otherwise "
+	    "raise.";
+	static constexpr const char *InputType = "BOOLEAN";
+	static constexpr bool IsDebug = false;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "false";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::LOCAL_DEFAULT;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+};
+
 struct AllowUnredactedSecretsSetting {
 	using RETURN_TYPE = bool;
 	static constexpr const char *Name = "allow_unredacted_secrets";

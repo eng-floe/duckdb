@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/cte_filter_pusher.hpp"
 #include "duckdb/optimizer/cte_join_filter_pusher.hpp"
+#include "duckdb/floe/floe_filter_pushdown.hpp"
 
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
@@ -143,7 +144,7 @@ void CTEFilterPusher::PushFilterIntoCTE(MaterializedCTEInfo &info) {
 		for (auto &filter_expr : filter.get().expressions) {
 			// Dropping a conjunct must not expose errors it previously short-circuited.
 			if (filter_expr->IsVolatile() || ExpressionBarrier::Contains(*filter_expr) ||
-			    (!all_conjuncts_repeatable && filter_expr->CanThrow())) {
+			    (!all_conjuncts_repeatable && !floe_pushdown::CanPushDown(optimizer.context, *filter_expr))) {
 				continue;
 			}
 			auto filter_expr_copy = filter_expr->Copy();

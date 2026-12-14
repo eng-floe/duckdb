@@ -82,6 +82,7 @@ static const ConfigurationOption internal_options[] = {
     DUCKDB_SETTING(AllowExtensionsMetadataMismatchSetting),
     DUCKDB_SETTING_CALLBACK(AllowParserOverrideExtensionSetting),
     DUCKDB_GLOBAL(AllowPersistentSecretsSetting),
+    DUCKDB_SETTING(AllowThrowingFilterPushdownSetting),
     DUCKDB_SETTING_CALLBACK(AllowUnredactedSecretsSetting),
     DUCKDB_SETTING_CALLBACK(AllowUnsignedExtensionsSetting),
     DUCKDB_GLOBAL(AllowedConfigsSetting),

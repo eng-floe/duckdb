@@ -1,0 +1,78 @@
+# name: test/optimizer/pushdown/allow_throwing_filter_pushdown.test
+# description: allow_throwing_filter_pushdown moves a filter that can throw past a projection and into the scan
+# group: [pushdown]
+
+statement ok
+PRAGMA explain_output = OPTIMIZED_ONLY;
+
+statement ok
+CREATE TABLE t AS SELECT * FROM (VALUES ('abc', 0), ('7', 1), ('3', 2)) v(s, i);
+
+# off: the cast stays above the projection, so it never sees 'abc', which i % 2 = 1 removes
+query II
+EXPLAIN SELECT * FROM (SELECT s, i FROM t) WHERE i % 2 = 1 AND s::INTEGER > 5;
+----
+logical_opt	<REGEX>:.*─ Filter ─.*
+
+query II
+SELECT * FROM (SELECT s, i FROM t) WHERE i % 2 = 1 AND s::INTEGER > 5;
+----
+7	1
+
+statement ok
+SET allow_throwing_filter_pushdown = true;
+
+query II
+EXPLAIN SELECT * FROM (SELECT s, i FROM t) WHERE i % 2 = 1 AND s::INTEGER > 5;
+----
+logical_opt	<!REGEX>:.*─ Filter ─.*
+
+statement ok
+RESET allow_throwing_filter_pushdown;
+
+query II
+EXPLAIN SELECT * FROM (SELECT s, i FROM t) WHERE i % 2 = 1 AND s::INTEGER > 5;
+----
+logical_opt	<REGEX>:.*─ Filter ─.*
+
+statement ok
+CREATE TABLE u1 AS SELECT * FROM (VALUES ('7'), ('3')) v(s);
+
+statement ok
+CREATE TABLE u2 AS SELECT * FROM (VALUES ('9'), ('3')) v(s);
+
+# off: a cast of a full outer join's keys stays above the join, and so does a cast beside a volatile filter on a CTE
+query II
+EXPLAIN SELECT * FROM u1 FULL OUTER JOIN u2 ON u1.s = u2.s WHERE COALESCE(u1.s, u2.s)::INTEGER > 5;
+----
+logical_opt	<REGEX>:.*─ Filter ─.*
+
+query II
+EXPLAIN WITH c AS MATERIALIZED (SELECT s FROM u1) SELECT * FROM c WHERE s::INTEGER > 5 AND random() >= 0;
+----
+logical_opt	<!REGEX>:.*Filters: CAST.*
+
+statement ok
+SET allow_throwing_filter_pushdown = true;
+
+# on: the cast reaches both sides of the join, and the CTE
+query II
+EXPLAIN SELECT * FROM u1 FULL OUTER JOIN u2 ON u1.s = u2.s WHERE COALESCE(u1.s, u2.s)::INTEGER > 5;
+----
+logical_opt	<!REGEX>:.*─ Filter ─.*
+
+query II rowsort
+SELECT * FROM u1 FULL OUTER JOIN u2 ON u1.s = u2.s WHERE COALESCE(u1.s, u2.s)::INTEGER > 5;
+----
+7	NULL
+NULL	9
+
+query II
+EXPLAIN WITH c AS MATERIALIZED (SELECT s FROM u1) SELECT * FROM c WHERE s::INTEGER > 5 AND random() >= 0;
+----
+logical_opt	<REGEX>:.*Filters: CAST.*
+
+query I
+WITH c AS MATERIALIZED (SELECT s FROM u1) SELECT * FROM c WHERE s::INTEGER > 5 AND random() >= 0;
+----
+7
