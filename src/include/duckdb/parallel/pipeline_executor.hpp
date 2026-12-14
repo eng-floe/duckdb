@@ -90,6 +90,9 @@ public:
 
 	//! Registers the task in the interrupt_state to allow Source/Sink operators to block the task
 	void SetTaskForInterrupts(weak_ptr<Task> current_task);
+
+	//! The owning task, only for a growable scan.
+	optional_ptr<PipelineTask> scan_task;
 	//! Replaces the interrupt state used by source/sink/finalize calls
 	void SetInterruptState(InterruptState interrupt_state_p);
 

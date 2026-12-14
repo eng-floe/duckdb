@@ -28,8 +28,18 @@ static shared_ptr<GlobalSourceState> ToSharedSourceState(unique_ptr<GlobalSource
 	return shared_ptr<GlobalSourceState>(std::move(state));
 }
 
-PipelineTask::PipelineTask(Pipeline &pipeline_p, shared_ptr<Event> event_p)
-    : ExecutorTask(pipeline_p.executor, std::move(event_p)), pipeline(pipeline_p) {
+// One Event task. Only a live member can add another, so zero remaining is terminal.
+struct ScanTaskGroup {
+	ScanTaskGroup(idx_t initial, idx_t limit) : initial(initial), limit(limit) {
+	}
+	const idx_t initial;
+	const idx_t limit;
+	atomic<idx_t> created {1};
+	atomic<idx_t> remaining {1};
+};
+
+PipelineTask::PipelineTask(Pipeline &pipeline_p, shared_ptr<Event> event_p, shared_ptr<ScanTaskGroup> group_p)
+    : ExecutorTask(pipeline_p.executor, std::move(event_p)), pipeline(pipeline_p), group(std::move(group_p)) {
 	auto sink = pipeline.GetSink();
 	if (sink && sink->RequiredPartitionInfo().AnyRequired()) {
 		// Account for every task before lazy executor construction can advance the batch minimum.
@@ -37,9 +47,42 @@ PipelineTask::PipelineTask(Pipeline &pipeline_p, shared_ptr<Event> event_p)
 	}
 }
 
+void PipelineTask::TryGrow(idx_t requested_threads) {
+	D_ASSERT(group);
+	auto created = group->created.load();
+	if (created >= MinValue(requested_threads, group->limit) ||
+	    !group->created.compare_exchange_strong(created, created + 1)) {
+		return;
+	}
+	group->remaining++;
+	try {
+		// Keep a reference outside executor_lock: task destruction takes that lock too.
+		shared_ptr<Task> helper = make_shared_ptr<PipelineTask>(pipeline, event, group);
+		lock_guard<mutex> guard(executor.executor_lock);
+		if (executor.cancelled || executor.context.IsInterrupted() || executor.HasError()) {
+			throw InterruptException();
+		}
+		TaskScheduler::GetScheduler(executor.context).ScheduleTask(executor.GetToken(), helper);
+		executor.SignalTaskRescheduled(guard);
+	} catch (...) {
+		group->remaining--;
+		group->created--;
+		throw;
+	}
+}
+
 TaskExecutionResult PipelineTask::ExecuteTask(TaskExecutionMode mode) {
 	if (!pipeline_executor) {
+		if (group && group->created == 1) {
+			// Only the counted root starts the initial share.
+			for (idx_t i = 1; i < group->initial; i++) {
+				TryGrow(group->initial);
+			}
+		}
 		pipeline_executor = make_uniq<PipelineExecutor>(pipeline.GetClientContext(), pipeline, reserved_batch_index);
+		if (group) {
+			pipeline_executor->scan_task = this;
+		}
 	}
 
 	pipeline_executor->SetTaskForInterrupts(shared_from_this());
@@ -73,6 +116,15 @@ TaskExecutionResult PipelineTask::ExecuteTask(TaskExecutionMode mode) {
 
 	// release the local states and their buffer pins before the sink can be finalized
 	pipeline_executor.reset();
+	if (group) {
+		if (--group->remaining != 0) {
+			return TaskExecutionResult::TASK_FINISHED;
+		}
+		lock_guard<mutex> guard(executor.executor_lock);
+		if (executor.cancelled || executor.HasError() || executor.context.IsInterrupted()) {
+			throw InterruptException();
+		}
+	}
 	event->FinishTask();
 	return TaskExecutionResult::TASK_FINISHED;
 }
@@ -129,7 +181,22 @@ void Pipeline::ScheduleSequentialTask(shared_ptr<Event> &event) {
 	event->SetTasks(std::move(tasks));
 }
 
-bool Pipeline::TryGetMaxThreads(idx_t &max_threads) {
+bool Pipeline::CanGrowScan() const {
+	if (source->type != PhysicalOperatorType::TABLE_SCAN || IsExternalInput() || !executor.recursive_ctes.empty() ||
+	    (sink->type != PhysicalOperatorType::UNGROUPED_AGGREGATE &&
+	     sink->type != PhysicalOperatorType::HASH_GROUP_BY) ||
+	    sink->RequiredPartitionInfo().AnyRequired() || sink->SinkOrderDependent() || IsOrderDependent()) {
+		return false;
+	}
+	for (auto &op : operators) {
+		if (op.get().type != PhysicalOperatorType::FILTER && op.get().type != PhysicalOperatorType::PROJECTION) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool Pipeline::TryGetMaxThreads(idx_t &max_threads, idx_t *initial_threads) {
 	// check if the sink, source and all intermediate operators support parallelism
 	if (!sink->ParallelSink()) {
 		return false;
@@ -140,6 +207,13 @@ bool Pipeline::TryGetMaxThreads(idx_t &max_threads) {
 	auto source_state = GetSourceState();
 	D_ASSERT(source_state);
 	max_threads = source_state->MaxThreads();
+	if (initial_threads) {
+		const auto limit = source_state->MaxScanThreads();
+		if (max_threads > 0 && limit > max_threads && CanGrowScan()) {
+			*initial_threads = max_threads;
+			max_threads = limit;
+		}
+	}
 
 	for (auto &op_ref : operators) {
 		auto &op = op_ref.get();
@@ -173,7 +247,8 @@ bool Pipeline::TryGetMaxThreads(idx_t &max_threads) {
 bool Pipeline::ScheduleParallel(shared_ptr<Event> &event) {
 	idx_t max_threads;
 
-	if (!TryGetMaxThreads(max_threads)) {
+	idx_t initial_threads = 0;
+	if (!TryGetMaxThreads(max_threads, &initial_threads)) {
 		return false;
 	}
 
@@ -186,7 +261,7 @@ bool Pipeline::ScheduleParallel(shared_ptr<Event> &event) {
 		}
 	}
 
-	return LaunchScanTasks(event, max_threads);
+	return LaunchScanTasks(event, max_threads, initial_threads);
 }
 
 idx_t Pipeline::GetMaxThreads() {
@@ -332,15 +407,21 @@ void Pipeline::Schedule(shared_ptr<Event> &event) {
 	}
 }
 
-bool Pipeline::LaunchScanTasks(shared_ptr<Event> &event, idx_t max_threads) {
+bool Pipeline::LaunchScanTasks(shared_ptr<Event> &event, idx_t max_threads, idx_t initial_threads) {
 	// split the scan up into parts and schedule the parts
 	if (max_threads <= 1) {
 		// too small to parallelize
 		return false;
 	}
 
-	// launch a task for every thread
 	vector<shared_ptr<Task>> tasks;
+	if (initial_threads && initial_threads < max_threads) {
+		auto group = make_shared_ptr<ScanTaskGroup>(initial_threads, max_threads);
+		tasks.push_back(make_uniq<PipelineTask>(*this, event, std::move(group)));
+		event->SetTasks(std::move(tasks));
+		return true;
+	}
+	// launch a task for every thread
 	for (idx_t i = 0; i < max_threads; i++) {
 		tasks.push_back(make_uniq<PipelineTask>(*this, event));
 	}

@@ -78,6 +78,9 @@ public:
 	idx_t MaxThreads() override {
 		return max_threads;
 	}
+	idx_t MaxScanThreads() const override {
+		return global_state ? global_state->MaxScanThreads() : 0;
+	}
 };
 
 class TableScanLocalSourceState : public LocalSourceState {
@@ -179,6 +182,7 @@ SourceResultType PhysicalTableScan::GetDataInternal(ExecutionContext &context, D
 
 		// Actually call the function
 		function.function(context.client, data, chunk);
+		input.requested_threads = data.requested_threads;
 
 		const auto output_async_result = data.async_result.GetResultType();
 

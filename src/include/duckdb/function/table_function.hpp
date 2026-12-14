@@ -79,6 +79,11 @@ public:
 public:
 	DUCKDB_API virtual ~GlobalTableFunctionState();
 
+	//! Opt in to late consumers above the initial MaxThreads(). Zero disables growth.
+	virtual idx_t MaxScanThreads() const {
+		return 0;
+	}
+
 	virtual idx_t MaxThreads() const {
 		return 1;
 	}
@@ -199,6 +204,8 @@ public:
 	optional_ptr<const FunctionData> bind_data;
 	optional_ptr<LocalTableFunctionState> local_state;
 	optional_ptr<GlobalTableFunctionState> global_state;
+	//! Desired total width when returning a fresh batch with more work available.
+	idx_t requested_threads = 0;
 	AsyncResult async_result {};
 	AsyncResultsExecutionMode results_execution_mode {AsyncResultsExecutionMode::SYNCHRONOUS};
 	//! Interrupt state of the calling task, so the function might park and wake-up by returning a taskless Blocked res
