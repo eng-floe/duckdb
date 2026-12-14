@@ -304,6 +304,15 @@ PermissionException::PermissionException(const string &msg) : Exception(Exceptio
 SyntaxException::SyntaxException(const string &msg) : Exception(ExceptionType::SYNTAX, msg) {
 }
 
+SyntaxException::SyntaxException(const unordered_map<string, string> &extra_info, const string &msg)
+    : Exception(extra_info, ExceptionType::SYNTAX, msg) {
+}
+
+SyntaxException SyntaxException::InvalidEscape(const string &msg) {
+	unordered_map<string, string> extra_info {{"error_subtype", "INVALID_ESCAPE"}};
+	return SyntaxException(extra_info, msg);
+}
+
 ExecutorException::ExecutorException(const string &msg) : Exception(ExceptionType::EXECUTOR, msg) {
 }
 
