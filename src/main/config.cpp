@@ -690,16 +690,16 @@ void DBConfig::CheckLock(const Identifier &name) {
 		// not locked
 		return;
 	}
-	identifier_set_t allowed_settings {"schema", "search_path"};
-	if (allowed_settings.find(name) != allowed_settings.end()) {
+	if (name == "schema" || name == "search_path") {
 		// we are always allowed to change these settings
 		return;
 	}
-	auto allowed_configs = GetAllowedConfigs();
-	if (!allowed_configs.empty()) {
+	// look up under the lock instead of copying the set through GetAllowedConfigs: this runs on every SET
+	std::lock_guard<std::recursive_mutex> guard(config_lock);
+	if (!options.allowed_configs.empty()) {
 		auto option = GetOptionByName(name);
 		auto canonical_name = option ? Identifier(option->name) : name;
-		if (allowed_configs.find(canonical_name) != allowed_configs.end()) {
+		if (options.allowed_configs.find(canonical_name) != options.allowed_configs.end()) {
 			// settings that are allowed through allowed_configs
 			return;
 		}
