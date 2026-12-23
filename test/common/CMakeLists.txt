@@ -50,6 +50,7 @@ add_library_unity(
   test_string_util.cpp
   test_substring_oob.cpp
   test_swar.cpp
+  test_aggregate_dictionary_state.cpp
   test_aggregate_hll.cpp
   test_jemalloc_conf.cpp
   test_jemalloc_tcache.cpp
