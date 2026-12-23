@@ -21,6 +21,12 @@
       "paths": [
         "test/sql/cte/materialized/cte_buffered_consumer_cycle_demotion.test"
       ]
+    },
+    {
+      "reason": "Plan serialization discards join condition statistics, so no perfect hash join is used and the join emits flat instead of the dictionary vectors the test requires.",
+      "paths": [
+        "test/sql/aggregate/group/dictionary_constant_cache.test"
+      ]
     }
   ]
 }

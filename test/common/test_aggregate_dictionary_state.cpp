@@ -54,8 +54,11 @@ static data_ptr_t TwoWindowReallocate(PrivateAllocatorData *data, data_ptr_t poi
 	return result;
 }
 
-TEST_CASE("A constant chunk between chunks of one dictionary keeps the dictionary's state addresses",
-          "[aggregate_dictionary_state]") {
+TEST_CASE("A constant chunk keeps a dictionary's state addresses", "[aggregate_dictionary_state]") {
+	if (STANDARD_VECTOR_SIZE < 4) {
+		// A chunk has to hold all four dictionary entries
+		return;
+	}
 	// The second dictionary chunk has either only known entries, or also one whose group lands next to the constant's
 	const bool with_new_entry = GENERATE(false, true);
 	CAPTURE(with_new_entry);
@@ -79,7 +82,9 @@ TEST_CASE("A constant chunk between chunks of one dictionary keeps the dictionar
 	}
 	REQUIRE(aggregates.size() == 2);
 	const vector<LogicalType> types {LogicalType::BIGINT};
-	GroupedAggregateHashTable ht(*con.context, Allocator::DefaultAllocator(), types, types, aggregates);
+	// Debug builds check the result columns against the payload types
+	const vector<LogicalType> payload_types {LogicalType::BIGINT, LogicalType::BIGINT};
+	GroupedAggregateHashTable ht(*con.context, Allocator::DefaultAllocator(), types, payload_types, aggregates);
 	const unsafe_vector<idx_t> filter {0, 1};
 
 	DataChunk groups;
@@ -140,7 +145,7 @@ TEST_CASE("A constant chunk between chunks of one dictionary keeps the dictionar
 	}
 	groups.CheckCardinality(3);
 	DataChunk result;
-	result.Initialize(Allocator::DefaultAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT});
+	result.Initialize(Allocator::DefaultAllocator(), payload_types);
 	ht.FetchAggregates(groups, result);
 	const auto rows_per_entry = STANDARD_VECTOR_SIZE / 2 + STANDARD_VECTOR_SIZE / (with_new_entry ? 4 : 2);
 	REQUIRE(result.GetValue(0, 0) == Value::BIGINT(NumericCast<int64_t>(rows_per_entry)));
